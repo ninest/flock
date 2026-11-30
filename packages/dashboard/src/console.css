@@ -324,3 +324,9 @@ a.row:hover, button.row:hover { background: var(--hover); }
   .properties { padding-left: 0; }
   .new-events { bottom: calc(80px + env(safe-area-inset-bottom)); }
 }
+
+/* The Forms tab: a Submission's values, one field per line. */
+.submission-values { margin: 0; display: grid; gap: 2px; min-width: 0; }
+.submission-values > div { display: flex; gap: 8px; min-width: 0; }
+.submission-values dt { color: var(--muted); font-family: var(--mono); flex: none; }
+.submission-values dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
