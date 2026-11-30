@@ -12,12 +12,13 @@ const subscribers = {
 const site = { origin: "https://flock.example.com", key: "pk_production_abc" }
 
 describe("htmlSnippet", () => {
-  it("posts every field to the Form's submit URL with matching input types and limits", () =>
+  it("posts every field to the Form's submit URL with matching input types and limits, and a hidden, empty honeypot field", () =>
     expect(htmlSnippet(subscribers, site)).toBe(`<form method="post" action="https://flock.example.com/api/forms/pk_production_abc/subscribers/submissions">
   <label>email <input type="email" name="email" required></label>
   <label>reason <input type="text" name="reason" maxlength="200"></label>
   <label>rating <input type="number" name="rating" step="any"></label>
   <label><input type="checkbox" name="agree"> agree</label>
+  <div hidden aria-hidden="true"><input type="text" name="_website" tabindex="-1" autocomplete="off"></div>
   <button type="submit">Send</button>
 </form>`))
 
@@ -26,6 +27,7 @@ describe("htmlSnippet", () => {
       `<form method="post" action="https://flock.example.com/api/forms/pk_production_abc/notes/submissions">
   <label>body <textarea name="body" required maxlength="5000"></textarea></label>
   <label>data <textarea name="data"></textarea></label>
+  <div hidden aria-hidden="true"><input type="text" name="_website" tabindex="-1" autocomplete="off"></div>
   <button type="submit">Send</button>
 </form>`
     ))

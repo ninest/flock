@@ -1,6 +1,6 @@
 // Copy-paste snippets for sending a Form's Submissions: a plain HTML <form> (no JavaScript) and
 // flock.submit from the browser script. Field names are URL-name safe, so they need no escaping.
-import type { Form, FormField } from "@flock/shared"
+import { type Form, type FormField, HONEYPOT_FIELD } from "@flock/shared"
 
 type FormShape = Pick<Form, "name" | "fields">
 
@@ -32,6 +32,8 @@ export const htmlSnippet = (form: FormShape, { origin, key }: { origin: string; 
   [
     `<form method="post" action="${origin}/api/forms/${key}/${form.name}/submissions">`,
     ...form.fields.map((field) => `  ${control(field)}`),
+    // The honeypot: hidden from people (and screen readers), so only bots fill it in.
+    `  <div hidden aria-hidden="true"><input type="text" name="${HONEYPOT_FIELD}" tabindex="-1" autocomplete="off"></div>`,
     `  <button type="submit">Send</button>`,
     `</form>`
   ].join("\n")

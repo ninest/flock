@@ -243,8 +243,9 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
         [{ ...valid, agree: "yes" }, "wrong_type", "agree"],
         [{ ...valid, extra: { blob: "x".repeat(8 * 1024) } }, "too_long", "extra"]
       ]
-      for (const [values, code, field] of cases) {
-        const refused = yield* submit(key, { values })
+      // Each case from its own IP, so the rate limit (form-defences.test.ts) stays out of the way.
+      for (const [n, [values, code, field]] of cases.entries()) {
+        const refused = yield* submit(key, { values }, { ip: `198.51.100.${n + 1}` })
         assert.deepStrictEqual(
           { status: refused.status, tag: refused.body._tag, code: refused.body.code, field: refused.body.field },
           { status: 400, tag: "SubmissionInvalid", code, field },

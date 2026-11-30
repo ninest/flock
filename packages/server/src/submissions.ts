@@ -1,6 +1,7 @@
 // Submissions: values a site sends to a Form, kept in the Environment whose key they came with.
 // They are not Events (ADR 0006): they never pass through ingest, reports or retention.
-// Pipeline: key -> Environment, Origin rule, rate limit, bot filter, honeypot, Form, validation (submission-rules.ts), country,
+// Pipeline: key -> Environment, Origin rule, rate limit (admit), bot filter and honeypot (unwanted), Form,
+// validation (submission-rules.ts; plain HTML posts converted by fromFormPost first), country,
 // Visitor and Session (persistent Tracking mode only), insert. No Event is created.
 // No IP address or user agent is stored: the IP is only used for the GeoIP lookup and the rate
 // limit, the user agent only for the bot filter.
@@ -53,12 +54,14 @@ interface Environment {
 
 type Marker = { readonly status: "success" } | { readonly status: "error"; readonly code: string; readonly field?: string }
 
-const markerFor = (error: UnknownKey | OriginNotAllowed | FormNotFound | SubmissionInvalid): Marker => {
+const markerFor = (error: UnknownKey | OriginNotAllowed | TooManySubmissions | FormNotFound | SubmissionInvalid): Marker => {
   switch (error._tag) {
     case "SubmissionInvalid":
       return { status: "error", code: error.code, field: error.field }
     case "OriginNotAllowed":
       return { status: "error", code: "origin_not_allowed" }
+    case "TooManySubmissions":
+      return { status: "error", code: "too_many_submissions" }
     case "UnknownKey":
       return { status: "error", code: "unknown_key" }
     case "FormNotFound":
@@ -212,9 +215,17 @@ export class Submissions extends Context.Service<Submissions, {
       /** The answer to a Submission that is dropped silently: a success with an ID nothing is stored under. */
       const dropped = () => ({ id: SubmissionId.make(makeId("sub")) })
 
-      const filled = (honeypot: string | undefined) => honeypot !== undefined && honeypot.trim() !== ""
+      /**
+       * A Submission to drop silently: from a bot user agent (as with Events), or with the honeypot
+       * field filled in. The sender gets what looks like a success.
+       */
+      const unwanted = (request: RequestContext, honeypot: string | undefined) =>
+        isBot(request.userAgent ?? undefined) || (honeypot !== undefined && honeypot.trim() !== "")
 
-      /** The Environment of `key`, if it accepts Submissions from the request's Origin (ADR 0006). */
+      /**
+       * The Environment of `key`, if it accepts Submissions from the request's Origin (ADR 0006) and
+       * the request's IP hasn't sent it more than SUBMIT_RATE_LIMIT this minute.
+       */
       const admit = (key: string, request: RequestContext) =>
         Effect.gen(function*() {
           const environment = yield* environmentByKey(key)
@@ -231,6 +242,9 @@ export class Submissions extends Context.Service<Submissions, {
             return yield* new OriginNotAllowed({
               message: `This Environment doesn't accept Submissions from ${request.origin}. Add it to the Environment's allowed origins.`
             })
+          }
+          if (!rateLimit.take(`${environment.id} ${request.ip ?? ""}`, yield* Clock.currentTimeMillis)) {
+            return yield* new TooManySubmissions({ message: "Too many Submissions from this address. Try again in a minute." })
           }
           return environment
         })
@@ -275,12 +289,7 @@ export class Submissions extends Context.Service<Submissions, {
         request: RequestContext
       ) {
         const environment = yield* admit(key, request)
-        if (!rateLimit.take(`${environment.id} ${request.ip ?? ""}`, yield* Clock.currentTimeMillis)) {
-          return yield* new TooManySubmissions({ message: "Too many Submissions from this address. Try again in a minute." })
-        }
-        // Bots are dropped silently, as with Events: they get what looks like a success.
-        if (isBot(request.userAgent ?? undefined)) return dropped()
-        if (filled(payload[HONEYPOT_FIELD])) return dropped()
+        if (unwanted(request, payload[HONEYPOT_FIELD])) return dropped()
         const form = yield* forms.byName(environment.projectId, formName)
         return yield* store(environment, form, payload.values, payload.pageUrl ?? null, payload.distinctId, request)
       })
@@ -296,6 +305,7 @@ export class Submissions extends Context.Service<Submissions, {
           const environment = yield* admit(key, request)
           const form = yield* forms.byName(environment.projectId, formName)
           redirectUrl = form.redirectUrl
+          if (unwanted(request, post[HONEYPOT_FIELD])) return dropped()
           return yield* store(environment, form, fromFormPost(form.fields, post), request.referer, undefined, request)
         }).pipe(Effect.result)
         const target = absoluteUrl(redirectUrl ?? request.referer)

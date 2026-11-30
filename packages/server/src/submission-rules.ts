@@ -1,6 +1,6 @@
 // Submission validation: a site's values + the Form's fields -> the values to keep, or the first
 // field that doesn't fit. Pure, so plain HTML posts (#54) can share it after converting strings.
-import { type FormField, JSON_FIELD_MAX_BYTES, SubmissionInvalid, type SubmitFormPost, type SubmissionValues } from "@flock/shared"
+import { type FormField, HONEYPOT_FIELD, JSON_FIELD_MAX_BYTES, SubmissionInvalid, type SubmitFormPost, type SubmissionValues } from "@flock/shared"
 import { Result } from "effect"
 
 const EMAIL_MAX = 254
@@ -85,10 +85,11 @@ export const validateSubmission = (
  * A plain HTML `<form>` post's strings as the values a script would send, ready for
  * validateSubmission: a checkbox is true when sent as `on` (or `true`) and false when absent,
  * numbers and JSON are parsed from their text. Text that doesn't parse is left as is, so
- * validation names the field.
+ * validation names the field. The honeypot field (HONEYPOT_FIELD) is Flock's, not the Form's,
+ * so it's left out.
  */
 export const fromFormPost = (fields: ReadonlyArray<FormField>, post: SubmitFormPost): SubmissionValues => {
-  const values: Record<string, unknown> = { ...post }
+  const { [HONEYPOT_FIELD]: _honeypot, ...values }: Record<string, unknown> = post
   for (const field of fields) {
     const text = post[field.name]
     switch (field.type) {

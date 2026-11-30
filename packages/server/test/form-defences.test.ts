@@ -43,6 +43,24 @@ const submit = (key: string, body: unknown, options: SubmitOptions = {}) =>
     return { status: response.status, body: json }
   })
 
+/** POSTs a plain HTML <form> from `SITE`'s /subscribe page: form-encoded, redirect not followed. */
+const post = (key: string, fields: Record<string, string>, options: SubmitOptions = {}) =>
+  Effect.gen(function*() {
+    const h = yield* Harness
+    const headers = new Headers({ "content-type": "application/x-www-form-urlencoded", origin: SITE, referer: `${SITE}/subscribe` })
+    if (options.ip !== undefined) headers.set("x-forwarded-for", options.ip)
+    if (options.userAgent !== undefined) headers.set("user-agent", options.userAgent)
+    const response = yield* Effect.promise(() =>
+      h.fetch(`/api/forms/${key}/subscribers/submissions`, {
+        method: "POST",
+        headers,
+        body: new URLSearchParams(fields).toString(),
+        redirect: "manual"
+      })
+    )
+    return { status: response.status, location: response.headers.get("location") }
+  })
+
 const kept = (project: Project, environment = 0) =>
   Effect.gen(function*() {
     const h = yield* Harness
@@ -104,5 +122,43 @@ layer(Harness.layer())("Form defences", (it) => {
       assert.strictEqual(person.status, 200)
 
       assert.deepStrictEqual(yield* kept(project), [{ email: "person2@example.com" }])
+    }))
+
+  it.effect("a plain HTML post that fills the honeypot is sent back with success but dropped; an empty one is kept", () =>
+    Effect.gen(function*() {
+      const project = yield* projectWithForm
+      const key = project.environments[0]!.key
+      const caught = yield* post(key, { email: "person1@example.com", [HONEYPOT_FIELD]: "https://spam.example" })
+      assert.deepStrictEqual(caught, { status: 303, location: `${SITE}/subscribe?flock=success` })
+      const person = yield* post(key, { email: "person2@example.com", [HONEYPOT_FIELD]: "" })
+      assert.deepStrictEqual(person, { status: 303, location: `${SITE}/subscribe?flock=success` })
+
+      assert.deepStrictEqual(yield* kept(project), [{ email: "person2@example.com" }])
+    }))
+
+  it.effect("a plain HTML post from a bot user agent is sent back with success but dropped", () =>
+    Effect.gen(function*() {
+      const project = yield* projectWithForm
+      const key = project.environments[0]!.key
+      const bot = yield* post(key, { email: "person1@example.com" }, { userAgent: "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)" })
+      assert.deepStrictEqual(bot, { status: 303, location: `${SITE}/subscribe?flock=success` })
+
+      assert.deepStrictEqual(yield* kept(project), [])
+    }))
+
+  it.effect("plain HTML posts share the rate limit with the script and are sent back with too_many_submissions", () =>
+    Effect.gen(function*() {
+      const project = yield* projectWithForm
+      const key = project.environments[0]!.key
+      yield* at("2026-03-01T10:00:00Z")
+      for (let n = 0; n < 5; n++) assert.strictEqual((yield* submit(key, email(n), { ip: "198.51.100.1" })).status, 200)
+      for (let n = 5; n < 10; n++) {
+        const accepted = yield* post(key, { email: `person${n}@example.com` }, { ip: "198.51.100.1" })
+        assert.strictEqual(accepted.location, `${SITE}/subscribe?flock=success`)
+      }
+      const flooding = yield* post(key, { email: "person10@example.com" }, { ip: "198.51.100.1" })
+      assert.deepStrictEqual(flooding, { status: 303, location: `${SITE}/subscribe?flock=error&flock_code=too_many_submissions` })
+
+      assert.strictEqual((yield* kept(project)).length, 10)
     }))
 })
