@@ -53,7 +53,7 @@ Requests without an `Origin` header (servers, native apps, `curl`) aren't browse
 
 ### Tracking modes
 
-A Project has one Tracking mode, and the snippet's `data-mode` should match it (this Project: `{{TRACKING_MODE}}`):
+A Project has one Tracking mode, and the snippet's `data-mode` should match it (`{{TRACKING_MODE}}` for this Project):
 
 - `cookieless` (the default) stores nothing on the device: no cookies, `localStorage` or `sessionStorage`. A Visitor is recognized by a hash of their IP address and User-Agent with a salt that changes every day, so the same person counts as a new Visitor each day. `identify` and `reset` do nothing.
 - `persistent` stores a random Visitor ID in `localStorage` (`flock_id`, plus `flock_uid` and `flock_name` after Identify) and sends it with every Event, so Visitors are recognized across days, and Identify works. Storing an ID on the device may need the visitor's consent where privacy law requires it; tell your user so they can decide.

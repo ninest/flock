@@ -76,10 +76,11 @@ A batch can hold many Events; each is checked on its own. The answer is `200`:
 { "accepted": 1, "rejected": [{ "index": 1, "uuid": "…", "reason": "Event names starting with $ are reserved for Built-in events" }] }
 ```
 
-Errors for the whole batch are JSON:
+Errors refuse the whole batch:
 
 - `403` `{"_tag":"UnknownKey","message":"No Environment has this key"}`
 - `403` `{"_tag":"OriginNotAllowed","message":"…"}` when a browser request's origin isn't allowed (see Setup)
-- `400` with a problem-details body when the request isn't a batch at all (not JSON, or `key` or `events` missing)
+- `400` with a JSON problem-details body (`{"title":"Bad Request","status":400,"detail":"Request validation failed","errors":[…],…}`) when the body isn't a batch at all: not JSON, or `key` or `events` missing
+- `415` with a plain-text message for any other content type, such as `curl -d`'s default `application/x-www-form-urlencoded` (so always pass the `content-type` header)
 
 Requests without an `Origin` header are accepted, so don't add one. Requests whose User-Agent looks like a bot or headless browser get `200` with nothing accepted and nothing stored; `curl` and ordinary HTTP libraries are fine.
