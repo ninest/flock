@@ -66,6 +66,8 @@ export const Form = Schema.Struct({
   label: Schema.String,
   /** In the order they were declared. */
   fields: Schema.Array(FormField),
+  /** Where a plain HTML `<form>` post lands afterwards; null sends it back to the page it came from. */
+  redirectUrl: Schema.NullOr(Schema.String),
   createdAt: Schema.DateTimeUtcFromString
 })
 export type Form = typeof Form.Type
@@ -76,6 +78,26 @@ export const NewForm = Schema.Struct({
   fields: Schema.Array(NewFormField)
 })
 export type NewForm = typeof NewForm.Type
+
+/** An absolute http or https URL, such as a thank-you page. */
+export const HttpUrl = Schema.String.check(
+  Schema.makeFilter((value) => {
+    try {
+      const url = new URL(value)
+      return url.protocol === "http:" || url.protocol === "https:"
+    } catch {
+      return false
+    }
+  }, { expected: "an absolute http or https URL" }),
+  Schema.isMaxLength(2_048)
+)
+
+/** A Form's settings an owner may change; fields left out stay as they are. */
+export const FormSettings = Schema.Struct({
+  /** Where plain HTML `<form>` posts redirect; null sends them back to the page they came from. */
+  redirectUrl: Schema.optional(Schema.NullOr(HttpUrl))
+})
+export type FormSettings = typeof FormSettings.Type
 
 export class FormNotFound extends Schema.TaggedError<FormNotFound>()(
   "FormNotFound",
@@ -127,6 +149,20 @@ export const SubmitPayload = Schema.Struct({
 })
 export type SubmitPayload = typeof SubmitPayload.Type
 
+/**
+ * A plain HTML `<form>` post: every field as a string, as the browser sends it. Checkboxes are
+ * `on` when ticked and absent when not; numbers are parsed from their text.
+ */
+export const SubmitFormPost = Schema.Record(Schema.String, Schema.String)
+export type SubmitFormPost = typeof SubmitFormPost.Type
+
+/**
+ * The query parameters a plain HTML post's redirect carries: `flock=success`, or `flock=error`
+ * with `flock_code` (a SubmissionErrorCode, or `origin_not_allowed`, `unknown_key`,
+ * `form_not_found`) and `flock_field` when one field is to blame.
+ */
+export const SUBMIT_MARKER = { status: "flock", code: "flock_code", field: "flock_field" } as const
+
 /** Why a Submission was turned away. */
 export const SubmissionErrorCode = Schema.Literals(["unknown_field", "required", "wrong_type", "too_long"])
 export type SubmissionErrorCode = typeof SubmissionErrorCode.Type
@@ -158,6 +194,13 @@ export class FormsGroup extends HttpApiGroup.make("forms")
       success: Form,
       error: [ProjectNotFound, ProjectOwnerRequired, FormNameTaken, FormInvalid]
     }),
+    /** Changes a Form's settings. Owners only. */
+    HttpApiEndpoint.patch("update", "/projects/:projectId/forms/:formName", {
+      params: { projectId: ProjectId, formName: Schema.String },
+      payload: FormSettings,
+      success: Form,
+      error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound]
+    }),
     /** A Form's Submissions in one Environment, newest first, 50 a page. */
     HttpApiEndpoint.get("submissions", "/environments/:environmentId/forms/:formName/submissions", {
       params: { environmentId: EnvironmentId, formName: Schema.String },
@@ -179,8 +222,14 @@ export class SubmitGroup extends HttpApiGroup.make("submit")
   .add(
     HttpApiEndpoint.post("send", "/api/forms/:key/:formName/submissions", {
       params: { key: Schema.String, formName: Schema.String },
-      // JSON either way: text/plain lets the browser script post cross-origin without a preflight.
-      payload: [SubmitPayload, SubmitPayload.pipe(HttpApiSchema.asJson({ contentType: "text/plain" }))],
+      // JSON either way from the script: text/plain lets it post cross-origin without a preflight.
+      // A plain HTML <form> posts form-encoded and is answered with a 303 redirect instead: to the
+      // Form's redirect URL, or else the Referer, with SUBMIT_MARKER in the query string.
+      payload: [
+        SubmitPayload,
+        SubmitPayload.pipe(HttpApiSchema.asJson({ contentType: "text/plain" })),
+        SubmitFormPost.pipe(HttpApiSchema.asFormUrlEncoded())
+      ],
       success: Schema.Struct({ id: SubmissionId }),
       error: [UnknownKey, OriginNotAllowed, FormNotFound, SubmissionInvalid]
     })

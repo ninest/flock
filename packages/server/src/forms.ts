@@ -1,9 +1,10 @@
 // Forms: a Project's declared sets of fields, which every Member of the Project reads and only
-// owners create. Submissions to them live in submissions.ts.
+// owners create and change. Submissions to them live in submissions.ts.
 import { PgClient } from "@effect/sql-pg"
 import {
   type Form,
   type FormField,
+  type FormSettings,
   FormId,
   FormInvalid,
   FormNameTaken,
@@ -26,6 +27,7 @@ interface Row {
   readonly name: string
   readonly label: string
   readonly fields: ReadonlyArray<FormField>
+  readonly redirectUrl: string | null
   readonly createdAt: Date
 }
 
@@ -34,6 +36,7 @@ const toForm = (row: Row): Form => ({
   name: row.name,
   label: row.label,
   fields: row.fields,
+  redirectUrl: row.redirectUrl,
   createdAt: DateTime.makeUnsafe(row.createdAt)
 })
 
@@ -66,6 +69,13 @@ export class Forms extends Context.Service<Forms, {
     project: ProjectId,
     form: NewForm
   ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNameTaken | FormInvalid>
+  /** Changes the settings given, leaving the rest as they are. Owners only. */
+  readonly update: (
+    member: MemberId,
+    project: ProjectId,
+    name: string,
+    settings: FormSettings
+  ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound>
   /** All of a Project's Forms, by URL name. Any Member of the Project may look. */
   readonly list: (member: MemberId, project: ProjectId) => Effect.Effect<Array<Form>, ProjectNotFound>
   readonly get: (member: MemberId, project: ProjectId, name: string) => Effect.Effect<Form, ProjectNotFound | FormNotFound>
@@ -79,7 +89,7 @@ export class Forms extends Context.Service<Forms, {
       const projects = yield* Projects
 
       const select = (where: Fragment) =>
-        sql<Row>`SELECT id, name, label, fields, created_at FROM form WHERE ${where} ORDER BY name`.pipe(
+        sql<Row>`SELECT id, name, label, fields, redirect_url, created_at FROM form WHERE ${where} ORDER BY name`.pipe(
           Effect.map((rows) => rows.map(toForm)),
           Effect.orDie
         )
@@ -109,6 +119,16 @@ export class Forms extends Context.Service<Forms, {
               ON CONFLICT (project_id, name) DO NOTHING RETURNING id`.pipe(Effect.orDie)
             if (inserted.length === 0) return yield* new FormNameTaken({ name: input.name })
             return yield* byName(project, input.name).pipe(Effect.orDie)
+          }),
+
+        update: (member, project, name, settings) =>
+          Effect.gen(function*() {
+            yield* projects.ownProject(member, project)
+            const form = yield* byName(project, name)
+            if (settings.redirectUrl !== undefined) {
+              yield* sql`UPDATE form SET redirect_url = ${settings.redirectUrl} WHERE id = ${form.id}`.pipe(Effect.orDie)
+            }
+            return yield* byName(project, name).pipe(Effect.orDie)
           }),
 
         list: (member, project) => projects.get(member, project).pipe(Effect.andThen(select(sql`project_id = ${project}`))),

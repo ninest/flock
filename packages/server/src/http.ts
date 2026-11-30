@@ -1,6 +1,6 @@
 // HTTP: the FlockApi handlers, the dashboard and the script as static files.
 import { PgClient } from "@effect/sql-pg"
-import { CurrentMember, FlockApi, Forbidden, InviteNotFound, MemberNotFound } from "@flock/shared"
+import { CurrentMember, FlockApi, Forbidden, InviteNotFound, MemberNotFound, type SubmitFormPost, type SubmitPayload } from "@flock/shared"
 import { Effect, Layer, Option } from "effect"
 import { HttpRouter, type HttpServerRequest, HttpServerResponse, HttpStaticServer } from "effect/http"
 import { HttpApiBuilder, HttpApiMiddleware, HttpApiScalar } from "effect/http-api"
@@ -143,6 +143,8 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
     .handle("list", ({ params }) => CurrentMember.use(({ id }) => forms.list(id, params.projectId)))
     .handle("get", ({ params }) => CurrentMember.use(({ id }) => forms.get(id, params.projectId, params.formName)))
     .handle("create", ({ params, payload }) => CurrentMember.use(({ id }) => forms.create(id, params.projectId, payload)))
+    .handle("update", ({ params, payload }) =>
+      CurrentMember.use(({ id }) => forms.update(id, params.projectId, params.formName, payload)))
     .handle("submissions", ({ params, query }) =>
       CurrentMember.use(({ id }) => submissions.list(id, params.environmentId, params.formName, query.cursor)))
 }))
@@ -150,8 +152,16 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
 const SubmitHandlers = (trusted: TrustedProxies) =>
   HttpApiBuilder.group(FlockApi, "submit", Effect.fn(function*(handlers) {
     const submissions = yield* Submissions
-    return handlers.handle("send", ({ params, payload, request }) =>
-      submissions.send(params.key, params.formName, payload, requestContext(request, trusted)))
+    return handlers.handle("send", ({ params, payload, request }) => {
+      const context = requestContext(request, trusted)
+      if (request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")) {
+        // A plain HTML <form> post: answered with a redirect back to the site.
+        return submissions.sendFormPost(params.key, params.formName, payload as SubmitFormPost, { ...context, referer: request.headers["referer"] ?? null }).pipe(
+          Effect.map((sent) => "location" in sent ? HttpServerResponse.redirect(sent.location, { status: 303 }) : sent)
+        )
+      }
+      return submissions.send(params.key, params.formName, payload as SubmitPayload, context)
+    })
   }))
 
 const SignInHandlers = HttpApiBuilder.group(FlockApi, "signIn", Effect.fn(function*(handlers) {
