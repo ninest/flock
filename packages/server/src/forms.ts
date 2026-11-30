@@ -15,6 +15,7 @@ import {
   MAX_LENGTH,
   type MemberId,
   type NewForm,
+  type NewFormField,
   type ProjectId,
   type ProjectNotFound,
   type ProjectOwnerRequired
@@ -29,8 +30,8 @@ interface Row {
   readonly name: string
   readonly label: string
   readonly visibility: FormVisibility
-  /** Fields stored before Private fields existed have no `private`. */
-  readonly fields: ReadonlyArray<Omit<FormField, "private"> & { readonly private?: boolean }>
+  /** Fields stored before Private fields or removing fields existed lack `private` and `removed`. */
+  readonly fields: ReadonlyArray<Omit<FormField, "private" | "removed"> & { readonly private?: boolean; readonly removed?: boolean }>
   readonly redirectUrl: string | null
   readonly createdAt: Date
 }
@@ -40,7 +41,7 @@ const toForm = (row: Row): Form => ({
   name: row.name,
   label: row.label,
   visibility: row.visibility,
-  fields: row.fields.map((field) => ({ ...field, private: field.private ?? false })),
+  fields: row.fields.map((field) => ({ ...field, private: field.private ?? false, removed: field.removed ?? false })),
   redirectUrl: row.redirectUrl,
   createdAt: DateTime.makeUnsafe(row.createdAt)
 })
@@ -63,10 +64,18 @@ const checkFields = (fields: NewForm["fields"]): Effect.Effect<Array<FormField>,
       } else if (field.maxLength !== undefined) {
         return yield* new FormInvalid({ field: field.name, message: `A ${field.type} field has no max length setting` })
       }
-      checked.push({ name: field.name, type: field.type, required: field.required ?? false, maxLength, private: field.private ?? false })
+      checked.push({ name: field.name, type: field.type, required: field.required ?? false, maxLength, private: field.private ?? false, removed: false })
     }
     return checked
   })
+
+/** A field the Form has and hasn't removed. */
+const currentField = (form: Form, name: string): Effect.Effect<FormField, FormInvalid> => {
+  const field = form.fields.find((field) => field.name === name)
+  if (field === undefined) return Effect.fail(new FormInvalid({ field: name, message: `The Form has no field "${name}"` }))
+  if (field.removed) return Effect.fail(new FormInvalid({ field: name, message: `The field "${name}" was removed` }))
+  return Effect.succeed(field)
+}
 
 export class Forms extends Context.Service<Forms, {
   readonly create: (
@@ -83,7 +92,27 @@ export class Forms extends Context.Service<Forms, {
     project: ProjectId,
     name: string,
     changes: FormChanges
-  ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound>
+  ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound | FormInvalid>
+  /** Deletes the Form and its Submissions in every Environment. Owners only. */
+  readonly delete: (
+    member: MemberId,
+    project: ProjectId,
+    name: string
+  ) => Effect.Effect<void, ProjectNotFound | ProjectOwnerRequired | FormNotFound>
+  /** Adds a field after the others. Owners only. */
+  readonly addField: (
+    member: MemberId,
+    project: ProjectId,
+    name: string,
+    field: NewFormField
+  ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound | FormInvalid>
+  /** Marks a field removed: its values stay. Owners only. */
+  readonly removeField: (
+    member: MemberId,
+    project: ProjectId,
+    name: string,
+    field: string
+  ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound | FormInvalid>
   /** Owners only. */
   readonly updateField: (
     member: MemberId,
@@ -143,6 +172,12 @@ export class Forms extends Context.Service<Forms, {
           Effect.gen(function*() {
             yield* projects.ownProject(member, project)
             const form = yield* byName(project, name)
+            if (changes.name !== undefined && changes.name !== form.name) {
+              return yield* new FormInvalid({ field: null, message: "A Form's URL name can't change: sites send to it" })
+            }
+            if (changes.label !== undefined) {
+              yield* sql`UPDATE form SET label = ${changes.label} WHERE id = ${form.id}`.pipe(Effect.orDie)
+            }
             if (changes.visibility !== undefined) {
               yield* sql`UPDATE form SET visibility = ${changes.visibility} WHERE id = ${form.id}`.pipe(Effect.orDie)
             }
@@ -152,16 +187,53 @@ export class Forms extends Context.Service<Forms, {
             return yield* byName(project, name)
           }),
 
+        delete: (member, project, name) =>
+          Effect.gen(function*() {
+            yield* projects.ownProject(member, project)
+            const form = yield* byName(project, name)
+            // Its Submissions go with it (ON DELETE CASCADE).
+            yield* sql`DELETE FROM form WHERE id = ${form.id}`.pipe(Effect.orDie)
+          }),
+
+        addField: (member, project, name, field) =>
+          Effect.gen(function*() {
+            yield* projects.ownProject(member, project)
+            const form = yield* byName(project, name)
+            if (form.fields.some((existing) => existing.name === field.name)) {
+              return yield* new FormInvalid({ field: field.name, message: `The Form already has or had a field "${field.name}"` })
+            }
+            const fields = [...form.fields, ...yield* checkFields([field])]
+            yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
+            return yield* byName(project, name)
+          }),
+
+        removeField: (member, project, name, fieldName) =>
+          Effect.gen(function*() {
+            yield* projects.ownProject(member, project)
+            const form = yield* byName(project, name)
+            yield* currentField(form, fieldName)
+            const fields = form.fields.map((field) => field.name === fieldName ? { ...field, removed: true } : field)
+            yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
+            return yield* byName(project, name)
+          }),
+
         updateField: (member, project, name, fieldName, changes) =>
           Effect.gen(function*() {
             yield* projects.ownProject(member, project)
             const form = yield* byName(project, name)
-            if (!form.fields.some((field) => field.name === fieldName)) {
-              return yield* new FormInvalid({ field: fieldName, message: `The Form has no field "${fieldName}"` })
+            const current = yield* currentField(form, fieldName)
+            if (changes.type !== undefined && changes.type !== current.type) {
+              return yield* new FormInvalid({
+                field: fieldName,
+                message: `A field's type can't change: remove "${fieldName}" and add a new field instead`
+              })
             }
-            const fields = form.fields.map((field) =>
-              field.name === fieldName && changes.private !== undefined ? { ...field, private: changes.private } : field
-            )
+            const changed: FormField = {
+              ...current,
+              required: changes.required ?? current.required,
+              private: changes.private ?? current.private
+            }
+            const fields = form.fields.map((field) => field.name === fieldName ? changed : field)
             yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
             return yield* byName(project, name)
           }),

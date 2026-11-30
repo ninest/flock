@@ -145,6 +145,11 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
     .handle("create", ({ params, payload }) => CurrentMember.use(({ id }) => forms.create(id, params.projectId, payload)))
     .handle("update", ({ params, payload }) =>
       CurrentMember.use(({ id }) => forms.update(id, params.projectId, params.formName, payload)))
+    .handle("delete", ({ params }) => CurrentMember.use(({ id }) => forms.delete(id, params.projectId, params.formName)))
+    .handle("addField", ({ params, payload }) =>
+      CurrentMember.use(({ id }) => forms.addField(id, params.projectId, params.formName, payload)))
+    .handle("removeField", ({ params }) =>
+      CurrentMember.use(({ id }) => forms.removeField(id, params.projectId, params.formName, params.fieldName)))
     .handle("updateField", ({ params, payload }) =>
       CurrentMember.use(({ id }) => forms.updateField(id, params.projectId, params.formName, params.fieldName, payload)))
     .handle("submissions", ({ params, query }) =>

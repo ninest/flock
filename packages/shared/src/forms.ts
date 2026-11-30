@@ -51,9 +51,17 @@ export const FormField = Schema.Struct({
   /** The most characters a value may have, for `text` and `long_text`; null for other types. */
   maxLength: Schema.NullOr(Schema.Number),
   /** A Private field: on a public Form, only Members ever see its values. */
-  private: Schema.Boolean
+  private: Schema.Boolean,
+  /**
+   * Removed by an owner: new Submissions can't have it and the read API never shows it, but the
+   * values already sent stay, and Members still see them. Its name can't be used again.
+   */
+  removed: Schema.Boolean
 })
 export type FormField = typeof FormField.Type
+
+/** The fields Submissions are sent with now: all but the removed ones. */
+export const currentFields = (fields: ReadonlyArray<FormField>): ReadonlyArray<FormField> => fields.filter((field) => !field.removed)
 
 export const NewFormField = Schema.Struct({
   name: FieldName,
@@ -103,17 +111,29 @@ export const HttpUrl = Schema.String.check(
   Schema.isMaxLength(2_048)
 )
 
-/** What an owner changes on a Form; fields left out stay as they are. Its URL name never changes. */
+/**
+ * What an owner changes on a Form; settings left out stay as they are. Its URL name never changes:
+ * a different `name` is refused (FormInvalid), since sites hard-code it.
+ */
 export const FormChanges = Schema.Struct({
+  /** Only the Form's current URL name is accepted. */
+  name: Schema.optional(Schema.String),
+  label: Schema.optional(FormLabel),
   visibility: Schema.optional(FormVisibility),
   /** Where plain HTML `<form>` posts redirect; null sends them back to the page they came from. */
   redirectUrl: Schema.optional(Schema.NullOr(HttpUrl))
 })
 export type FormChanges = typeof FormChanges.Type
 
-/** What an owner changes on one field. Its name and type never change. */
+/**
+ * What an owner changes on one field; settings left out stay as they are. Its name and type never
+ * change: a different `type` is refused (FormInvalid), so remove the field and add a new one.
+ */
 export const FieldChanges = Schema.Struct({
-  private: Schema.optional(Schema.Boolean)
+  required: Schema.optional(Schema.Boolean),
+  private: Schema.optional(Schema.Boolean),
+  /** Only the field's current type is accepted. */
+  type: Schema.optional(FieldType)
 })
 export type FieldChanges = typeof FieldChanges.Type
 
@@ -273,7 +293,28 @@ export class FormsGroup extends HttpApiGroup.make("forms")
       params: { projectId: ProjectId, formName: Schema.String },
       payload: FormChanges,
       success: Form,
+      error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound, FormInvalid]
+    }),
+    /** Owners only. Deletes the Form and its Submissions in every Environment. */
+    HttpApiEndpoint.delete("delete", "/projects/:projectId/forms/:formName", {
+      params: { projectId: ProjectId, formName: Schema.String },
       error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound]
+    }),
+    /** Owners only. Submissions sent before it simply lack it. */
+    HttpApiEndpoint.post("addField", "/projects/:projectId/forms/:formName/fields", {
+      params: { projectId: ProjectId, formName: Schema.String },
+      payload: NewFormField,
+      success: Form,
+      error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound, FormInvalid]
+    }),
+    /**
+     * Owners only. It leaves validation and the read API, but Members still see the values
+     * already sent.
+     */
+    HttpApiEndpoint.delete("removeField", "/projects/:projectId/forms/:formName/fields/:fieldName", {
+      params: { projectId: ProjectId, formName: Schema.String, fieldName: Schema.String },
+      success: Form,
+      error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound, FormInvalid]
     }),
     /** Owners only. */
     HttpApiEndpoint.patch("updateField", "/projects/:projectId/forms/:formName/fields/:fieldName", {

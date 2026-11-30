@@ -2,8 +2,13 @@ import type { Form } from "@flock/shared"
 import { describe, expect, it } from "vitest"
 import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
 
-const field = (name: string, type: Form["fields"][number]["type"], required = false, maxLength: number | null = null) =>
-  ({ name, type, required, maxLength, private: false })
+const field = (
+  name: string,
+  type: Form["fields"][number]["type"],
+  required = false,
+  maxLength: number | null = null,
+  removed = false
+) => ({ name, type, required, maxLength, private: false, removed })
 
 const subscribers = {
   name: "subscribers",
@@ -31,6 +36,17 @@ describe("htmlSnippet", () => {
   <button type="submit">Send</button>
 </form>`
     ))
+})
+
+const withRemoved = { name: "subscribers", fields: [field("email", "email", true), field("old", "text", true, 200, true)] }
+
+describe("removed fields", () => {
+  it("are left out of both snippets", () => {
+    expect(htmlSnippet(withRemoved, site)).not.toContain(`name="old"`)
+    expect(scriptSnippet(withRemoved)).toBe(`flock.submit("subscribers", { email })
+  .then(() => { /* sent */ })
+  .catch((error) => { /* error.code and error.field say what to fix */ })`)
+  })
 })
 
 describe("scriptSnippet", () => {

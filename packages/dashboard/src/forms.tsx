@@ -1,6 +1,8 @@
 // The Forms tab: a Project's Forms, a new Form with its fields (owners), and one Form's
-// Submissions in the selected Environment, newest first (ADR 0006).
+// Submissions in the selected Environment, newest first (ADR 0006). Owners change a Form's
+// label and fields and delete it; a removed field's values still show on its Submissions.
 import {
+  currentFields,
   type Environment,
   type FieldType,
   type Form,
@@ -10,7 +12,7 @@ import {
   type ProjectId,
   type Submission
 } from "@flock/shared"
-import { Link } from "@tanstack/react-router"
+import { Link, useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 import { request } from "./api.ts"
 import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
@@ -69,7 +71,7 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
             <Link key={form.id} role="row" className="row" to="/projects/$projectId" params={{ projectId }} search={{ ...back, tab: "forms", form: form.name }}>
               <span style={{ fontWeight: 500 }}>{form.label}</span>
               <span style={{ fontFamily: "var(--mono)" }}>{form.name}</span>
-              <span {...wide}>{formatCount(form.fields.length)}</span>
+              <span {...wide}>{formatCount(currentFields(form.fields).length)}</span>
             </Link>
           ))}
         </Rows>
@@ -179,10 +181,34 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
       onChanged()
     })
   const isPublic = form.visibility === "public"
+  const navigate = useNavigate()
+  const rename = () => {
+    const label = window.prompt("Form label (its URL name stays the same)", form.label)?.trim()
+    if (label === undefined || label === "" || label === form.label) return
+    change((api) => api.forms.update({ params: { projectId, formName }, payload: { label } }))
+  }
+  const deleteForm = () => {
+    if (!window.confirm(`Delete the Form "${form.label}" and all its Submissions in every Environment? This can't be undone.`)) return
+    void action.run(async () => {
+      await request((api) => api.forms.delete({ params: { projectId, formName } }))
+      onChanged()
+      await navigate({ to: "/projects/$projectId", params: { projectId }, search: { ...back, tab: "forms" } })
+    })
+  }
+  const removeField = (fieldName: string) => {
+    if (!window.confirm(`Remove the field "${fieldName}"? New Submissions can't have it, but the values already sent stay visible here.`)) return
+    change((api) => api.forms.removeField({ params: { projectId, formName, fieldName } }))
+  }
   return (
   <>
     <div className="section-head">
       <h1>{form.label}</h1>
+      {isOwner && (
+        <div className="actions">
+          <button type="button" className="link" disabled={action.busy} onClick={rename}>Rename</button>
+          <button type="button" className="link" disabled={action.busy} onClick={deleteForm}>Delete Form</button>
+        </div>
+      )}
     </div>
     <p className="dim">
       Sites send Submissions to <code>{form.name}</code> with the <code>{environment.name}</code> key, from one of its allowed origins.
@@ -217,14 +243,36 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
       </p>
     )}
     {action.alert}
-    <Rows columns={[{ label: "Field" }, { label: "Type", width: 100 }, { label: "Required", width: 80 }, { label: "Private", width: 72 }, { label: "Max length", width: 96, wide: true }]}>
+    <Rows
+      columns={[
+        { label: "Field" },
+        { label: "Type", width: 100 },
+        { label: "Required", width: 80 },
+        { label: "Private", width: 72 },
+        { label: "Max length", width: 96, wide: true },
+        ...(isOwner ? [{ label: "", width: 72 }] : [])
+      ]}
+    >
       {form.fields.map((f) => (
-        <div key={f.name} role="row" className="row">
-          <span style={{ fontFamily: "var(--mono)" }}>{f.name}</span>
+        <div key={f.name} role="row" className="row" style={f.removed ? { color: "var(--muted)" } : undefined}>
+          <span style={{ fontFamily: "var(--mono)" }}>{f.name}{f.removed && " (removed)"}</span>
           <span>{typeLabel(f.type)}</span>
-          <span>{f.required ? "Yes" : "No"}</span>
           <span>
-            {isOwner
+            {isOwner && !f.removed
+              ? (
+                <input
+                  type="checkbox"
+                  aria-label={`${f.name} is required`}
+                  checked={f.required}
+                  disabled={action.busy}
+                  onChange={(e) =>
+                    change((api) => api.forms.updateField({ params: { projectId, formName, fieldName: f.name }, payload: { required: e.target.checked } }))}
+                />
+              )
+              : f.removed ? "–" : f.required ? "Yes" : "No"}
+          </span>
+          <span>
+            {isOwner && !f.removed
               ? (
                 <input
                   type="checkbox"
@@ -236,12 +284,18 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
                     change((api) => api.forms.updateField({ params: { projectId, formName, fieldName: f.name }, payload: { private: e.target.checked } }))}
                 />
               )
-              : f.private ? "Yes" : "No"}
+              : f.removed ? "–" : f.private ? "Yes" : "No"}
           </span>
           <span {...wide}>{f.maxLength === null ? "–" : formatCount(f.maxLength)}</span>
+          {isOwner && (
+            <span>
+              {!f.removed && <button type="button" className="link" disabled={action.busy} onClick={() => removeField(f.name)}>Remove</button>}
+            </span>
+          )}
         </div>
       ))}
     </Rows>
+    {isOwner && <AddField projectId={projectId} form={form} onAdded={onChanged} />}
     <h2>Sending</h2>
     <p className="dim">From a page that loads the Flock script:</p>
     <Snippet label="flock.submit snippet" text={scriptSnippet(form)} />
@@ -251,6 +305,34 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
     <h2>Submissions</h2>
     <SubmissionRows key={`${environment.id}-${form.name}`} projectId={projectId} form={form} environment={environment} timeZone={timeZone} back={back} />
   </>
+  )
+}
+
+/** A new field on an existing Form. Submissions sent before it simply lack it. */
+const AddField = ({ projectId, form, onAdded }: { projectId: ProjectId; form: Form; onAdded: () => void }) => {
+  const action = useAction()
+  const [draft, setDraft] = useState<DraftField>(blankField)
+  const add = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void action.run(async () => {
+      await request((api) => api.forms.addField({ params: { projectId, formName: form.name }, payload: toNewField(draft) }))
+      setDraft(blankField())
+      onAdded()
+    })
+  }
+  return (
+    <form onSubmit={add} className="form" style={{ maxWidth: "none" }}>
+      <div className="inline-form">
+        <input aria-label="New field name" placeholder="New field" required value={draft.name} pattern={NAME_PATTERN} title={NAME_HINT} onChange={(e) => setDraft({ ...draft, name: e.target.value })} style={{ fontFamily: "var(--mono)" }} />
+        <select aria-label="New field type" value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value as FieldType, maxLength: "" })}>
+          {FIELD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+        </select>
+        <label><input type="checkbox" checked={draft.required} onChange={(e) => setDraft({ ...draft, required: e.target.checked })} /> Required</label>
+        <button type="submit" className="btn" disabled={action.busy}>Add field</button>
+      </div>
+      <p className="dim">A field's type can't change later: remove it and add a new one instead.</p>
+      {action.alert}
+    </form>
   )
 }
 
@@ -357,7 +439,10 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back }: {
           <div key={s.id} role="row" className="row" style={{ alignItems: "start" }}>
             <dl className="submission-values">
               {form.fields.filter((f) => f.name in s.values).map((f) => (
-                <div key={f.name}><dt>{f.name}</dt><dd>{showValue(s.values[f.name])}</dd></div>
+                <div key={f.name}>
+                  <dt title={f.removed ? "This field was removed" : undefined}>{f.name}{f.removed && " (removed)"}</dt>
+                  <dd>{showValue(s.values[f.name])}</dd>
+                </div>
               ))}
             </dl>
             <span>{formatStart(s.receivedAt, timeZone, now)}</span>

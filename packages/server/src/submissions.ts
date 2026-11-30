@@ -7,6 +7,7 @@
 // limit, the user agent only for the bot filter.
 import { PgClient } from "@effect/sql-pg"
 import {
+  currentFields,
   type EnvironmentId,
   type EnvironmentNotFound,
   type Form,
@@ -127,7 +128,7 @@ export interface PublicQuery {
 }
 
 /** The fields anyone may read on a public Form. */
-const publicFields = (form: Form) => form.fields.filter((field) => !field.private)
+const publicFields = (form: Form) => currentFields(form.fields).filter((field) => !field.private)
 
 /** Keeps only the values of `fields`. */
 const pick = (values: Record<string, unknown>, fields: ReadonlyArray<{ readonly name: string }>) =>
@@ -259,7 +260,7 @@ export class Submissions extends Context.Service<Submissions, {
         request: RequestContext
       ) =>
         Effect.gen(function*() {
-          const checked = validateSubmission(form.fields, values)
+          const checked = validateSubmission(currentFields(form.fields), values)
           if (Result.isFailure(checked)) return yield* checked.failure
           const location = request.ip ? yield* geoIp.lookup(request.ip) : { country: null }
           const receivedAt = yield* DateTime.now
@@ -306,7 +307,7 @@ export class Submissions extends Context.Service<Submissions, {
           const form = yield* forms.byName(environment.projectId, formName)
           redirectUrl = form.redirectUrl
           if (unwanted(request, post[HONEYPOT_FIELD])) return dropped()
-          return yield* store(environment, form, fromFormPost(form.fields, post), request.referer, undefined, request)
+          return yield* store(environment, form, fromFormPost(currentFields(form.fields), post), request.referer, undefined, request)
         }).pipe(Effect.result)
         const target = absoluteUrl(redirectUrl ?? request.referer)
         if (target === null) return yield* Effect.fromResult(result)

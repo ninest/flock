@@ -1,6 +1,6 @@
 // Copy-paste snippets for sending a Form's Submissions: a plain HTML <form> (no JavaScript) and
 // flock.submit from the browser script. Field names are URL-name safe, so they need no escaping.
-import { type Form, type FormField, HONEYPOT_FIELD } from "@flock/shared"
+import { currentFields, type Form, type FormField, HONEYPOT_FIELD } from "@flock/shared"
 
 type FormShape = Pick<Form, "name" | "fields">
 
@@ -27,21 +27,21 @@ const control = (field: FormField) => {
   }
 }
 
-/** A plain HTML `<form>` that posts to the Form with an Environment's key, from the Flock server at `origin`. */
+/** A plain HTML `<form>` with the Form's current fields that posts to the Form with an Environment's key, from the Flock server at `origin`. */
 export const htmlSnippet = (form: FormShape, { origin, key }: { origin: string; key: string }) =>
   [
     `<form method="post" action="${origin}/api/forms/${key}/${form.name}/submissions">`,
-    ...form.fields.map((field) => `  ${control(field)}`),
+    ...currentFields(form.fields).map((field) => `  ${control(field)}`),
     // The honeypot: hidden from people (and screen readers), so only bots fill it in.
     `  <div hidden aria-hidden="true"><input type="text" name="${HONEYPOT_FIELD}" tabindex="-1" autocomplete="off"></div>`,
     `  <button type="submit">Send</button>`,
     `</form>`
   ].join("\n")
 
-/** A `flock.submit` call with every field, for a page that already loads the browser script. */
+/** A `flock.submit` call with every current field, for a page that already loads the browser script. */
 export const scriptSnippet = (form: FormShape) =>
   [
-    `flock.submit("${form.name}", { ${form.fields.map((f) => f.name).join(", ")} })`,
+    `flock.submit("${form.name}", { ${currentFields(form.fields).map((f) => f.name).join(", ")} })`,
     `  .then(() => { /* sent */ })`,
     `  .catch((error) => { /* error.code and error.field say what to fix */ })`
   ].join("\n")
