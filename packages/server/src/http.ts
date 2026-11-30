@@ -6,6 +6,8 @@ import { HttpRouter, type HttpServerRequest, HttpServerResponse, HttpStaticServe
 import { HttpApiBuilder, HttpApiMiddleware, HttpApiScalar } from "effect/http-api"
 import { Access, AuthConfig } from "./access.ts"
 import { Annotations } from "./annotations.ts"
+import { Forms } from "./forms.ts"
+import { Submissions } from "./submissions.ts"
 import { clientIp, type TrustedProxies } from "./client-ip.ts"
 import { AuthRoutes, currentMember, MemberAuthLive } from "./auth.ts"
 import type { RequestContext } from "./enrichment.ts"
@@ -134,6 +136,24 @@ const AnnotationsHandlers = HttpApiBuilder.group(FlockApi, "annotations", Effect
       CurrentMember.use(({ id }) => annotations.delete(id, params.projectId, params.annotationId)))
 }))
 
+const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function*(handlers) {
+  const forms = yield* Forms
+  const submissions = yield* Submissions
+  return handlers
+    .handle("list", ({ params }) => CurrentMember.use(({ id }) => forms.list(id, params.projectId)))
+    .handle("get", ({ params }) => CurrentMember.use(({ id }) => forms.get(id, params.projectId, params.formName)))
+    .handle("create", ({ params, payload }) => CurrentMember.use(({ id }) => forms.create(id, params.projectId, payload)))
+    .handle("submissions", ({ params, query }) =>
+      CurrentMember.use(({ id }) => submissions.list(id, params.environmentId, params.formName, query.cursor)))
+}))
+
+const SubmitHandlers = (trusted: TrustedProxies) =>
+  HttpApiBuilder.group(FlockApi, "submit", Effect.fn(function*(handlers) {
+    const submissions = yield* Submissions
+    return handlers.handle("send", ({ params, payload, request }) =>
+      submissions.send(params.key, params.formName, payload, requestContext(request, trusted)))
+  }))
+
 const SignInHandlers = HttpApiBuilder.group(FlockApi, "signIn", Effect.fn(function*(handlers) {
   const { oidc, passwordSignIn } = yield* AuthConfig
   const options = { password: passwordSignIn, oidc: Option.match(oidc, { onNone: () => null, onSome: ({ name }) => ({ name }) }) }
@@ -176,7 +196,7 @@ const InstanceHandlers = HttpApiBuilder.group(FlockApi, "instance", Effect.fn(fu
 }))
 
 const ApiRoutes = (trusted: TrustedProxies) => HttpApiBuilder.layer(FlockApi, { openapiPath: "/api/openapi.json" }).pipe(
-  Layer.provide([HealthHandlers, IngestHandlers(trusted), ProjectsHandlers, EnvironmentsHandlers, ReportsHandlers, CustomEventsHandlers, VisitorsHandlers, AnnotationsHandlers, SignInHandlers, MembersHandlers, InstanceHandlers]),
+  Layer.provide([HealthHandlers, IngestHandlers(trusted), ProjectsHandlers, EnvironmentsHandlers, ReportsHandlers, CustomEventsHandlers, VisitorsHandlers, AnnotationsHandlers, FormsHandlers, SubmitHandlers(trusted), SignInHandlers, MembersHandlers, InstanceHandlers]),
   Layer.provide(MemberAuthLive),
   Layer.provide(HttpApiMiddleware.layerProblemDetails({ includeDetails: true }))
 )

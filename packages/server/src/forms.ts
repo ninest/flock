@@ -1,0 +1,122 @@
+// Forms: a Project's declared sets of fields, which every Member of the Project reads and only
+// owners create. Submissions to them live in submissions.ts.
+import { PgClient } from "@effect/sql-pg"
+import {
+  type Form,
+  type FormField,
+  FormId,
+  FormInvalid,
+  FormNameTaken,
+  FormNotFound,
+  hasMaxLength,
+  MAX_LENGTH,
+  type MemberId,
+  type NewForm,
+  type ProjectId,
+  type ProjectNotFound,
+  type ProjectOwnerRequired
+} from "@flock/shared"
+import { Context, DateTime, Effect, Layer } from "effect"
+import type { Fragment } from "effect/sql/Statement"
+import { makeId } from "./keys.ts"
+import { Projects } from "./projects.ts"
+
+interface Row {
+  readonly id: string
+  readonly name: string
+  readonly label: string
+  readonly fields: ReadonlyArray<FormField>
+  readonly createdAt: Date
+}
+
+const toForm = (row: Row): Form => ({
+  id: FormId.make(row.id),
+  name: row.name,
+  label: row.label,
+  fields: row.fields,
+  createdAt: DateTime.makeUnsafe(row.createdAt)
+})
+
+/** The declared fields as stored: defaults filled in, after checking the rules the schema can't. */
+const checkFields = (fields: NewForm["fields"]): Effect.Effect<Array<FormField>, FormInvalid> =>
+  Effect.gen(function*() {
+    const seen = new Set<string>()
+    const checked: Array<FormField> = []
+    for (const field of fields) {
+      if (seen.has(field.name)) return yield* new FormInvalid({ field: field.name, message: `Two fields are named "${field.name}"` })
+      seen.add(field.name)
+      let maxLength: number | null = null
+      if (hasMaxLength(field.type)) {
+        const { ceiling, default: fallback } = MAX_LENGTH[field.type]
+        maxLength = field.maxLength ?? fallback
+        if (maxLength > ceiling) {
+          return yield* new FormInvalid({ field: field.name, message: `A ${field.type} field's max length is at most ${ceiling}` })
+        }
+      } else if (field.maxLength !== undefined) {
+        return yield* new FormInvalid({ field: field.name, message: `A ${field.type} field has no max length setting` })
+      }
+      checked.push({ name: field.name, type: field.type, required: field.required ?? false, maxLength })
+    }
+    return checked
+  })
+
+export class Forms extends Context.Service<Forms, {
+  readonly create: (
+    member: MemberId,
+    project: ProjectId,
+    form: NewForm
+  ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNameTaken | FormInvalid>
+  /** All of a Project's Forms, by URL name. Any Member of the Project may look. */
+  readonly list: (member: MemberId, project: ProjectId) => Effect.Effect<Array<Form>, ProjectNotFound>
+  readonly get: (member: MemberId, project: ProjectId, name: string) => Effect.Effect<Form, ProjectNotFound | FormNotFound>
+  /** A Project's Form by URL name, without an access check (the caller has made one). */
+  readonly byName: (project: ProjectId | string, name: string) => Effect.Effect<Form, FormNotFound>
+}>()("flock/Forms") {
+  static readonly layer = Layer.effect(
+    Forms,
+    Effect.gen(function*() {
+      const sql = yield* PgClient.PgClient
+      const projects = yield* Projects
+
+      const select = (where: Fragment) =>
+        sql<Row>`SELECT id, name, label, fields, created_at FROM form WHERE ${where} ORDER BY name`.pipe(
+          Effect.map((rows) => rows.map(toForm)),
+          Effect.orDie
+        )
+
+      const byName = (project: ProjectId | string, name: string) =>
+        select(sql`project_id = ${project} AND name = ${name}`).pipe(
+          Effect.flatMap(([form]) => form ? Effect.succeed(form) : Effect.fail(new FormNotFound({ name })))
+        )
+
+      return Forms.of({
+        create: (member, project, input) =>
+          Effect.gen(function*() {
+            yield* projects.ownProject(member, project)
+            const fields = yield* checkFields(input.fields)
+            const now = yield* DateTime.now
+            const inserted = yield* sql`
+              INSERT INTO form ${
+              sql.insert({
+                id: makeId("form"),
+                projectId: project,
+                name: input.name,
+                label: input.label,
+                fields: sql.json(fields),
+                createdAt: DateTime.toDateUtc(now)
+              })
+            }
+              ON CONFLICT (project_id, name) DO NOTHING RETURNING id`.pipe(Effect.orDie)
+            if (inserted.length === 0) return yield* new FormNameTaken({ name: input.name })
+            return yield* byName(project, input.name).pipe(Effect.orDie)
+          }),
+
+        list: (member, project) => projects.get(member, project).pipe(Effect.andThen(select(sql`project_id = ${project}`))),
+
+        get: (member, project, name) => projects.get(member, project).pipe(Effect.andThen(byName(project, name))),
+
+        byName
+      })
+    })
+  )
+}
