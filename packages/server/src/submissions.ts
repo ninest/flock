@@ -14,6 +14,7 @@ import {
   type EnvironmentNotFound,
   type Form,
   FormNotFound,
+  type FormVisibility,
   HONEYPOT_FIELD,
   type MemberId,
   type Moderate,
@@ -52,6 +53,9 @@ import { SESSION_TIMEOUT_MINUTES } from "./sessions.ts"
 import { Visitors } from "./visitors.ts"
 
 const PAGE_SIZE = 50
+
+const PUBLIC: FormVisibility = "public"
+const VISIBLE: SubmissionStatus = "visible"
 
 /** The Environment a key belongs to, as Submissions need it. */
 interface Environment {
@@ -256,7 +260,7 @@ export class Submissions extends Context.Service<Submissions, {
         }).pipe(Effect.orDie)
 
       /** The answer to a Submission that is dropped silently: a success with an ID nothing is stored under. */
-      const dropped = () => ({ id: SubmissionId.make(makeId("sub")) })
+      const pretendAccepted = () => ({ id: SubmissionId.make(makeId("sub")) })
 
       /**
        * A Submission to drop silently: from a bot user agent (as with Events), or with the honeypot
@@ -335,7 +339,7 @@ export class Submissions extends Context.Service<Submissions, {
       ) {
         const environment = yield* environmentByKey(key)
         yield* admit(environment, request)
-        if (unwanted(request, payload[HONEYPOT_FIELD])) return dropped()
+        if (unwanted(request, payload[HONEYPOT_FIELD])) return pretendAccepted()
         const form = yield* forms.byName(environment.projectId, formName)
         return yield* store(environment, form, payload.values, payload.pageUrl ?? null, payload.distinctId, request)
       })
@@ -355,13 +359,33 @@ export class Submissions extends Context.Service<Submissions, {
           if (Result.isSuccess(found)) redirectUrl = found.success.redirectUrl
           yield* admit(environment, request)
           const form = yield* Effect.fromResult(found)
-          if (unwanted(request, post[HONEYPOT_FIELD])) return dropped()
+          if (unwanted(request, post[HONEYPOT_FIELD])) return pretendAccepted()
           return yield* store(environment, form, fromFormPost(currentFields(form.fields), post), request.referer, undefined, request)
         }).pipe(Effect.result)
         const target = absoluteUrl(redirectUrl ?? request.referer)
         if (target === null) return yield* Effect.fromResult(result)
         return { location: withMarker(target, Result.isSuccess(result) ? { status: "success" } : markerFor(result.failure)) }
       })
+
+      /** Every column of a Submission, as `Row` reads it. */
+      const columns = sql`id, "values"::text AS "values", status, page_url, country, received_at, visitor_id, session_id`
+
+      /**
+       * A page of `limit` Submissions matching `where`, newest first, after `cursor`, and the cursor
+       * of the page after it, if any.
+       */
+      const newestFirst = (where: Fragment, cursor: string | undefined, limit: number) =>
+        Effect.gen(function*() {
+          const after = decodeCursor(cursor)
+          const rows = yield* sql<Row>`
+            SELECT ${columns} FROM submission
+            WHERE ${where}
+              ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
+            ORDER BY received_at DESC, id DESC
+            LIMIT ${limit + 1}`.pipe(Effect.orDie)
+          const page = rows.slice(0, limit)
+          return { rows: page, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!) : null }
+        })
 
       /** Submissions with a field value containing `term`, ignoring case; LIKE wildcards are literal. */
       const matching = (term: string | undefined) => {
@@ -370,62 +394,51 @@ export class Submissions extends Context.Service<Submissions, {
         return sql`AND EXISTS (SELECT 1 FROM jsonb_each_text("values") AS v WHERE v.value ILIKE ${pattern})`
       }
 
-      const list = (
+      const list = Effect.fn("Submissions.list")(function*(
         member: MemberId,
         environmentId: EnvironmentId,
         formName: string,
         query: SubmissionQuery
-      ) =>
-        Effect.gen(function*() {
-          const environment = yield* projects.environment(member, environmentId)
-          const form = yield* forms.byName(environment.projectId, formName)
-          const after = decodeCursor(query.cursor)
-          const rows = yield* sql<Row>`
-            SELECT id, "values"::text AS "values", status, page_url, country, received_at, visitor_id, session_id FROM submission
-            WHERE form_id = ${form.id} AND environment_id = ${environmentId}
-              ${query.status === undefined ? sql`` : sql`AND status = ${query.status}`}
-              ${matching(query.search)}
-              ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
-            ORDER BY received_at DESC, id DESC
-            LIMIT ${PAGE_SIZE + 1}`.pipe(Effect.orDie)
-          const page = rows.slice(0, PAGE_SIZE)
-          return {
-            submissions: page.map(toSubmission),
-            nextCursor: rows.length > PAGE_SIZE ? encodeCursor(page[page.length - 1]!) : null
-          }
-        })
+      ) {
+        const environment = yield* projects.environment(member, environmentId)
+        const form = yield* forms.byName(environment.projectId, formName)
+        const { rows, nextCursor } = yield* newestFirst(
+          sql`form_id = ${form.id} AND environment_id = ${environmentId}
+            ${query.status === undefined ? sql`` : sql`AND status = ${query.status}`}
+            ${matching(query.search)}`,
+          query.cursor,
+          PAGE_SIZE
+        )
+        return { submissions: rows.map(toSubmission), nextCursor }
+      })
 
-      const exportCsv = (member: MemberId, environmentId: EnvironmentId, formName: string) =>
-        Effect.gen(function*() {
-          const environment = yield* projects.environment(member, environmentId)
-          const form = yield* forms.byName(environment.projectId, formName)
-          const rows = yield* sql<Row>`
-            SELECT id, "values"::text AS "values", status, page_url, country, received_at, visitor_id, session_id FROM submission
-            WHERE form_id = ${form.id} AND environment_id = ${environmentId}
-            ORDER BY received_at, id`.pipe(Effect.orDie)
-          const header = [...form.fields.map((field) => field.name), "_received_at", "_page_url", "_country", "_status"]
-          const csv = toCsv(
-            header,
-            rows.map((row) => {
-              const values = JSON.parse(row.values) as Record<string, unknown>
-              return [
-                ...form.fields.map((field) => values[field.name]),
-                row.receivedAt.toISOString(),
-                row.pageUrl,
-                row.country,
-                row.status
-              ]
-            })
-          )
-          return { filename: `${form.name}-${environment.name}.csv`, csv }
-        })
+      const exportCsv = Effect.fn("Submissions.exportCsv")(function*(member: MemberId, environmentId: EnvironmentId, formName: string) {
+        const environment = yield* projects.environment(member, environmentId)
+        const form = yield* forms.byName(environment.projectId, formName)
+        const rows = yield* sql<Row>`
+          SELECT ${columns} FROM submission
+          WHERE form_id = ${form.id} AND environment_id = ${environmentId}
+          ORDER BY received_at, id`.pipe(Effect.orDie)
+        const header = [...form.fields.map((field) => field.name), "_received_at", "_page_url", "_country", "_status"]
+        const csv = toCsv(
+          header,
+          rows.map((row) => {
+            const values = JSON.parse(row.values) as Record<string, unknown>
+            return [...form.fields.map((field) => values[field.name]), row.receivedAt.toISOString(), row.pageUrl, row.country, row.status]
+          })
+        )
+        return { filename: `${form.name}-${environment.name}.csv`, csv }
+      })
 
       /** Which status each action moves Submissions from, and to. */
       const transitions = {
         approve: { from: ["held"], to: "visible" },
         hide: { from: ["held", "visible"], to: "hidden" },
         unhide: { from: ["hidden"], to: "visible" }
-      } as const
+      } as const satisfies Record<
+        Exclude<Moderate["action"], "delete">,
+        { readonly from: ReadonlyArray<SubmissionStatus>; readonly to: SubmissionStatus }
+      >
 
       const moderate = Effect.fn("Submissions.moderate")(function*(
         member: MemberId,
@@ -438,29 +451,29 @@ export class Submissions extends Context.Service<Submissions, {
           return yield* new ProjectOwnerRequired({ message: "Only a Project owner can moderate Submissions" })
         }
         const form = yield* forms.byName(environment.projectId, formName)
-        const mine = sql`form_id = ${form.id} AND environment_id = ${environmentId} AND id IN ${sql.in(ids)}`
+        const targets = sql`form_id = ${form.id} AND environment_id = ${environmentId} AND id IN ${sql.in(ids)}`
         const rows = action === "delete"
-          ? yield* sql<{ id: string }>`DELETE FROM submission WHERE ${mine} RETURNING id`.pipe(Effect.orDie)
+          ? yield* sql<{ id: string }>`DELETE FROM submission WHERE ${targets} RETURNING id`.pipe(Effect.orDie)
           : yield* sql<{ id: string }>`
               UPDATE submission SET status = ${transitions[action].to}
-              WHERE ${mine} AND status IN ${sql.in(transitions[action].from)}
+              WHERE ${targets} AND status IN ${sql.in(transitions[action].from)}
               RETURNING id`.pipe(Effect.orDie)
         return { changed: rows.length }
       })
 
-      const pending = (member: MemberId, environmentId: EnvironmentId) =>
-        Effect.gen(function*() {
-          const environment = yield* projects.environment(member, environmentId)
-          const rows = yield* sql<{ name: string; held: number }>`
-            SELECT f.name, (
-              SELECT count(*)::int FROM submission s
-              WHERE s.form_id = f.id AND s.environment_id = ${environmentId} AND s.status = 'held'
-            ) AS held
-            FROM form f
-            WHERE f.project_id = ${environment.projectId} AND f.visibility = 'public'
-            ORDER BY f.name`.pipe(Effect.orDie)
-          return Object.fromEntries(rows.map((row) => [row.name, row.held]))
-        })
+      const pending = Effect.fn("Submissions.pending")(function*(member: MemberId, environmentId: EnvironmentId) {
+        const environment = yield* projects.environment(member, environmentId)
+        // 'held' stays a literal so the planner can use the partial index submission_held.
+        const rows = yield* sql<{ name: string; held: number }>`
+          SELECT f.name, (
+            SELECT count(*)::int FROM submission s
+            WHERE s.form_id = f.id AND s.environment_id = ${environmentId} AND s.status = 'held'
+          ) AS held
+          FROM form f
+          WHERE f.project_id = ${environment.projectId} AND f.visibility = ${PUBLIC}
+          ORDER BY f.name`.pipe(Effect.orDie)
+        return Object.fromEntries(rows.map((row) => [row.name, row.held]))
+      })
 
       const counts = Effect.fn("Submissions.counts")(function*(member: MemberId, environmentId: EnvironmentId) {
         const environment = yield* projects.environment(member, environmentId)
@@ -503,26 +516,22 @@ export class Submissions extends Context.Service<Submissions, {
       const read = Effect.fn("Submissions.read")(function*(key: string, formName: string, query: PublicQuery) {
         const environment = yield* environmentByKey(key)
         const form = yield* forms.byName(environment.projectId, formName)
-        if (form.visibility !== "public") return yield* new FormNotFound({ name: formName })
+        if (form.visibility !== PUBLIC) return yield* new FormNotFound({ name: formName })
         const filters = yield* filterConditions(form, query.filters)
-        const after = decodeCursor(query.cursor)
-        const limit = query.limit ?? PUBLIC_PAGE_SIZE.default
-        const rows = yield* sql<Row>`
-          SELECT id, "values"::text AS "values", status, page_url, country, received_at FROM submission
-          WHERE form_id = ${form.id} AND environment_id = ${environment.id} AND status = 'visible'
-            ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
-            ${filters.length === 0 ? sql`` : sql`AND ${sql.and(filters)}`}
-          ORDER BY received_at DESC, id DESC
-          LIMIT ${limit + 1}`.pipe(Effect.orDie)
-        const page = rows.slice(0, limit)
+        const { rows, nextCursor } = yield* newestFirst(
+          sql`form_id = ${form.id} AND environment_id = ${environment.id} AND status = ${VISIBLE}
+            ${filters.length === 0 ? sql`` : sql`AND ${sql.and(filters)}`}`,
+          query.cursor,
+          query.limit ?? PUBLIC_PAGE_SIZE.default
+        )
         const fields = publicFields(form)
         return {
-          submissions: page.map((row) => ({
+          submissions: rows.map((row) => ({
             id: SubmissionId.make(row.id),
             receivedAt: DateTime.makeUnsafe(row.receivedAt),
             values: pick(JSON.parse(row.values), fields)
           })),
-          nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!) : null
+          nextCursor
         }
       })
 
