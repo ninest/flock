@@ -154,6 +154,15 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
       CurrentMember.use(({ id }) => forms.updateField(id, params.projectId, params.formName, params.fieldName, payload)))
     .handle("submissions", ({ params, query }) =>
       CurrentMember.use(({ id }) => submissions.list(id, params.environmentId, params.formName, query)))
+    .handle("export", ({ params }) =>
+      CurrentMember.use(({ id }) => submissions.exportCsv(id, params.environmentId, params.formName)).pipe(
+        Effect.map(({ filename, csv }) =>
+          HttpServerResponse.text(csv, {
+            contentType: "text/csv; charset=utf-8",
+            headers: { "content-disposition": `attachment; filename="${filename.replaceAll('"', "")}"` }
+          })
+        )
+      ))
     .handle("moderate", ({ params, payload }) =>
       CurrentMember.use(({ id }) => submissions.moderate(id, params.environmentId, params.formName, payload)))
     .handle("pending", ({ params }) => CurrentMember.use(({ id }) => submissions.pending(id, params.environmentId)))

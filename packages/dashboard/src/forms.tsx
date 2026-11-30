@@ -17,7 +17,7 @@ import {
   type SubmissionStatus
 } from "@flock/shared"
 import { Link, useNavigate } from "@tanstack/react-router"
-import { type FormEvent, useState } from "react"
+import { type FormEvent, useEffect, useState } from "react"
 import { request } from "./api.ts"
 import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
 import { countryName, formatCount } from "./format.ts"
@@ -444,10 +444,18 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner 
   const moderated = form.visibility === "public"
   const [status, setStatus] = useState<SubmissionStatus | undefined>(undefined)
   const shownStatus = moderated ? status : undefined
+  // What's typed in the search box, and the search sent once typing pauses.
+  const [typed, setTyped] = useState("")
+  const [search, setSearch] = useState("")
   const load = (cursor?: string) =>
-    request((api) => api.forms.submissions({ params: { environmentId: environment.id, formName: form.name }, query: { cursor, status: shownStatus } }))
+    request((api) =>
+      api.forms.submissions({
+        params: { environmentId: environment.id, formName: form.name },
+        query: { cursor, status: shownStatus, search: search === "" ? undefined : search }
+      })
+    )
   const [older, setOlder] = useState<{ submissions: ReadonlyArray<Submission>; cursor: string | null | undefined }>({ submissions: [], cursor: undefined })
-  const { data, error, reload } = usePoll(() => load(), [environment.id, form.name, shownStatus], 30_000, () => older.cursor === undefined)
+  const { data, error, reload } = usePoll(() => load(), [environment.id, form.name, shownStatus, search], 30_000, () => older.cursor === undefined)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const action = useAction()
   const canModerate = moderated && isOwner
@@ -466,6 +474,16 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner 
     setSelected(new Set())
     setOlder({ submissions: [], cursor: undefined })
   }
+  useEffect(() => {
+    const term = typed.trim()
+    if (term === search) return
+    const timer = setTimeout(() => {
+      setSearch(term)
+      setSelected(new Set())
+      setOlder({ submissions: [], cursor: undefined })
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [typed, search])
   const toggle = (id: string, on: boolean) =>
     setSelected((all) => {
       const next = new Set(all)
@@ -488,8 +506,19 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner 
     }
   }
   const chosen = [...selected]
+  const exportUrl = `/api/environments/${environment.id}/forms/${encodeURIComponent(form.name)}/submissions/export`
   return (
     <>
+      <div className="inline-form">
+        <input
+          type="search"
+          aria-label="Search Submissions"
+          placeholder="Search values"
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+        />
+        <a href={exportUrl} download data-testid="export-submissions">Export CSV</a>
+      </div>
       {moderated && (
         <div className="inline-form">
           <label>
@@ -525,7 +554,7 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner 
         ]}
       >
         {!data ? pending(error, "Submissions") : submissions.length === 0 ? (
-          <Notice>{shownStatus === undefined ? `No Submissions in ${environment.name} yet.` : `No ${STATUS_LABEL[shownStatus].toLowerCase()} Submissions in ${environment.name}.`}</Notice>
+          <Notice>{search !== "" ? `No Submissions in ${environment.name} match “${search}”.` : shownStatus === undefined ? `No Submissions in ${environment.name} yet.` : `No ${STATUS_LABEL[shownStatus].toLowerCase()} Submissions in ${environment.name}.`}</Notice>
         ) : submissions.map((s) => (
           <div key={s.id} role="row" className="row" style={{ alignItems: "start" }}>
             {canModerate && (

@@ -368,11 +368,28 @@ export class FormsGroup extends HttpApiGroup.make("forms")
       success: Form,
       error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound, FormInvalid]
     }),
-    /** A Form's Submissions in one Environment, newest first, 50 a page. */
+    /**
+     * A Form's Submissions in one Environment, newest first, 50 a page. `search` keeps those with
+     * a field value (removed fields included) containing it, ignoring case.
+     */
     HttpApiEndpoint.get("submissions", "/environments/:environmentId/forms/:formName/submissions", {
       params: { environmentId: EnvironmentId, formName: Schema.String },
-      query: { cursor: Schema.optional(Schema.String), status: Schema.optional(SubmissionStatus) },
+      query: {
+        cursor: Schema.optional(Schema.String),
+        status: Schema.optional(SubmissionStatus),
+        search: Schema.optional(Schema.String)
+      },
       success: SubmissionList,
+      error: [EnvironmentNotFound, FormNotFound]
+    }),
+    /**
+     * Every Submission of a Form in one Environment as CSV, oldest first: a column per field in
+     * declared order (removed fields too), then `_received_at`, `_page_url`, `_country` and, for
+     * a public Form, `_status`. Any Member of the Project may export.
+     */
+    HttpApiEndpoint.get("export", "/environments/:environmentId/forms/:formName/submissions/export", {
+      params: { environmentId: EnvironmentId, formName: Schema.String },
+      success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/csv" })),
       error: [EnvironmentNotFound, FormNotFound]
     }),
     /**

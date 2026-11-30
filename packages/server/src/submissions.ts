@@ -38,6 +38,7 @@ import {
 } from "@flock/shared"
 import { Clock, Context, DateTime, Effect, Layer, Result } from "effect"
 import type { Fragment } from "effect/sql/Statement"
+import { toCsv } from "./csv.ts"
 import type { RequestContext } from "./enrichment.ts"
 import { Forms } from "./forms.ts"
 import { GeoIp } from "./geoip.ts"
@@ -128,6 +129,14 @@ const decodeCursor = (cursor: string | undefined) => {
   return id === undefined || Number.isNaN(date.getTime()) ? undefined : { at: date, id }
 }
 
+/** Which of a Form's Submissions Members list: a page, optionally in one status or matching a search. */
+export interface SubmissionQuery {
+  readonly cursor?: string | undefined
+  readonly status?: SubmissionStatus | undefined
+  /** Part of any field value, removed fields included, ignoring case. */
+  readonly search?: string | undefined
+}
+
 /** What a site asks the read API for. `filters` is every query parameter not starting with `_`. */
 export interface PublicQuery {
   readonly cursor: string | undefined
@@ -176,15 +185,25 @@ export class Submissions extends Context.Service<Submissions, {
     query: PublicQuery
   ) => Effect.Effect<PublicSubmissionList, UnknownKey | FormNotFound | SubmissionFilterInvalid>
   /**
-   * A Form's Submissions in one Environment, newest first, optionally only those in one status.
+   * A Form's Submissions in one Environment, newest first, optionally only those in one status
+   * or with a field value containing `search`.
    * Any Member of the Project may look.
    */
   readonly list: (
     member: MemberId,
     environment: EnvironmentId,
     formName: string,
-    query: { readonly cursor?: string | undefined; readonly status?: SubmissionStatus | undefined }
+    query: SubmissionQuery
   ) => Effect.Effect<SubmissionList, EnvironmentNotFound | FormNotFound>
+  /**
+   * Every Submission of a Form in one Environment as CSV, oldest first, with every field (removed
+   * ones too). Any Member of the Project may export. `filename` names the download.
+   */
+  readonly exportCsv: (
+    member: MemberId,
+    environment: EnvironmentId,
+    formName: string
+  ) => Effect.Effect<{ readonly filename: string; readonly csv: string }, EnvironmentNotFound | FormNotFound>
   /** Approves, hides, unhides or deletes Submissions of a Form in one Environment. Owners only. */
   readonly moderate: (
     member: MemberId,
@@ -338,11 +357,18 @@ export class Submissions extends Context.Service<Submissions, {
         return { location: withMarker(target, Result.isSuccess(result) ? { status: "success" } : markerFor(result.failure)) }
       })
 
+      /** Submissions with a field value containing `term`, ignoring case; LIKE wildcards are literal. */
+      const matching = (term: string | undefined) => {
+        if (term === undefined || term.trim() === "") return sql``
+        const pattern = `%${term.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+        return sql`AND EXISTS (SELECT 1 FROM jsonb_each_text("values") AS v WHERE v.value ILIKE ${pattern})`
+      }
+
       const list = (
         member: MemberId,
         environmentId: EnvironmentId,
         formName: string,
-        query: { readonly cursor?: string | undefined; readonly status?: SubmissionStatus | undefined }
+        query: SubmissionQuery
       ) =>
         Effect.gen(function*() {
           const environment = yield* projects.environment(member, environmentId)
@@ -352,6 +378,7 @@ export class Submissions extends Context.Service<Submissions, {
             SELECT id, "values"::text AS "values", status, page_url, country, received_at, visitor_id, session_id FROM submission
             WHERE form_id = ${form.id} AND environment_id = ${environmentId}
               ${query.status === undefined ? sql`` : sql`AND status = ${query.status}`}
+              ${matching(query.search)}
               ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
             ORDER BY received_at DESC, id DESC
             LIMIT ${PAGE_SIZE + 1}`.pipe(Effect.orDie)
@@ -360,6 +387,39 @@ export class Submissions extends Context.Service<Submissions, {
             submissions: page.map(toSubmission),
             nextCursor: rows.length > PAGE_SIZE ? encodeCursor(page[page.length - 1]!) : null
           }
+        })
+
+      const exportCsv = (member: MemberId, environmentId: EnvironmentId, formName: string) =>
+        Effect.gen(function*() {
+          const environment = yield* projects.environment(member, environmentId)
+          const form = yield* forms.byName(environment.projectId, formName)
+          const rows = yield* sql<Row>`
+            SELECT id, "values"::text AS "values", status, page_url, country, received_at, visitor_id, session_id FROM submission
+            WHERE form_id = ${form.id} AND environment_id = ${environmentId}
+            ORDER BY received_at, id`.pipe(Effect.orDie)
+          // Moderation only means something on a public Form.
+          const withStatus = form.visibility === "public"
+          const header = [
+            ...form.fields.map((field) => field.name),
+            "_received_at",
+            "_page_url",
+            "_country",
+            ...(withStatus ? ["_status"] : [])
+          ]
+          const csv = toCsv(
+            header,
+            rows.map((row) => {
+              const values = JSON.parse(row.values) as Record<string, unknown>
+              return [
+                ...form.fields.map((field) => values[field.name]),
+                row.receivedAt.toISOString(),
+                row.pageUrl,
+                row.country,
+                ...(withStatus ? [row.status] : [])
+              ]
+            })
+          )
+          return { filename: `${form.name}-${environment.name}.csv`, csv }
         })
 
       /** Which status each action moves Submissions from, and to. */
@@ -456,7 +516,7 @@ export class Submissions extends Context.Service<Submissions, {
         }
       })
 
-      return Submissions.of({ send, sendFormPost, read, list, moderate, pending })
+      return Submissions.of({ send, sendFormPost, read, list, exportCsv, moderate, pending })
     })
   )
 }
