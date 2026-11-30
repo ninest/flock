@@ -163,8 +163,9 @@ const submit = (form: string, values: Record<string, unknown>): Promise<{ id: st
   return Promise.resolve(ready).then(() =>
     fetch(`${api}/forms/${encodeURIComponent(key!)}/${encodeURIComponent(form)}/submissions`, {
       method: "POST",
-      // text/plain, like Events: no CORS preflight.
-      body: JSON.stringify({ values, pageUrl, distinctId: persistent ? distinctId() : undefined })
+      // text/plain, like Events: no CORS preflight. `_website` is the honeypot field (HONEYPOT_FIELD
+      // in @flock/shared): people leave it empty, so the script does too.
+      body: JSON.stringify({ values, pageUrl, distinctId: persistent ? distinctId() : undefined, _website: "" })
     }).then(
       (r) => r.json().then((body) => r.ok ? body : fail(body.code ?? body._tag, body.message, body.field), () => fail("network", `Flock answered ${r.status}`)),
       () => fail("network", "Flock can't be reached")

@@ -128,6 +128,13 @@ export const SubmissionList = Schema.Struct({
 export type SubmissionList = typeof SubmissionList.Type
 
 /**
+ * The honeypot field: Flock's own field (reserved `_` name) that people never see and so leave
+ * empty, while naive bots fill it in. A Submission with it filled looks accepted but is dropped.
+ * The browser script always sends it empty; the plain HTML snippet has it as a hidden input.
+ */
+export const HONEYPOT_FIELD = "_website"
+
+/**
  * What a site sends: the values by field name, the page it was sent from and, from the browser
  * script in persistent Tracking mode, the Visitor ID it sends Events as (`distinct_id`).
  */
@@ -135,7 +142,9 @@ export const SubmitPayload = Schema.Struct({
   values: SubmissionValues,
   pageUrl: Schema.optional(Schema.String),
   /** Ignored unless the Project is in persistent Tracking mode. */
-  distinctId: Schema.optional(Schema.String)
+  distinctId: Schema.optional(Schema.String),
+  /** The honeypot field (HONEYPOT_FIELD), sent empty. */
+  [HONEYPOT_FIELD]: Schema.optional(Schema.String)
 })
 export type SubmitPayload = typeof SubmitPayload.Type
 
@@ -149,6 +158,16 @@ export class SubmissionInvalid extends Schema.TaggedError<SubmissionInvalid>()(
   { code: SubmissionErrorCode, field: Schema.String, message: Schema.String },
   { httpApiStatus: 400 }
 ) {}
+
+/** One IP sent too many Submissions to an Environment in the last minute (SUBMIT_RATE_LIMIT). */
+export class TooManySubmissions extends Schema.TaggedError<TooManySubmissions>()(
+  "TooManySubmissions",
+  { message: Schema.String },
+  { httpApiStatus: 429 }
+) {}
+
+/** How many Submissions one IP may send to one Environment each minute. */
+export const SUBMIT_RATE_LIMIT = 10
 
 /** A Project's Forms. Anyone the Project is shared with reads them; only owners create them. */
 export class FormsGroup extends HttpApiGroup.make("forms")
@@ -194,7 +213,7 @@ export class SubmitGroup extends HttpApiGroup.make("submit")
       // JSON either way: text/plain lets the browser script post cross-origin without a preflight.
       payload: [SubmitPayload, SubmitPayload.pipe(HttpApiSchema.asJson({ contentType: "text/plain" }))],
       success: Schema.Struct({ id: SubmissionId }),
-      error: [UnknownKey, OriginNotAllowed, FormNotFound, SubmissionInvalid]
+      error: [UnknownKey, OriginNotAllowed, TooManySubmissions, FormNotFound, SubmissionInvalid]
     })
   )
   .annotateMerge(OpenApi.annotations({ title: "Submit" })) {}

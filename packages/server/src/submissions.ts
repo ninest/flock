@@ -1,13 +1,15 @@
 // Submissions: values a site sends to a Form, kept in the Environment whose key they came with.
 // They are not Events (ADR 0006): they never pass through ingest, reports or retention.
-// Pipeline: key -> Environment, Origin rule, Form, validation (submission-rules.ts), country,
+// Pipeline: key -> Environment, Origin rule, rate limit, bot filter, honeypot, Form, validation (submission-rules.ts), country,
 // Visitor and Session (persistent Tracking mode only), insert. No Event is created.
-// No IP address or user agent is stored; the IP is only used for the GeoIP lookup.
+// No IP address or user agent is stored: the IP is only used for the GeoIP lookup and the rate
+// limit, the user agent only for the bot filter.
 import { PgClient } from "@effect/sql-pg"
 import {
   type EnvironmentId,
   type EnvironmentNotFound,
   type FormNotFound,
+  HONEYPOT_FIELD,
   type MemberId,
   type Submission,
   SubmissionId,
@@ -15,16 +17,19 @@ import {
   type SubmissionList,
   type SubmitPayload,
   OriginNotAllowed,
+  SUBMIT_RATE_LIMIT,
+  TooManySubmissions,
   UnknownKey
 } from "@flock/shared"
-import { Context, DateTime, Effect, Layer, Result } from "effect"
+import { Clock, Context, DateTime, Effect, Layer, Result } from "effect"
 import type { RequestContext } from "./enrichment.ts"
 import { Forms } from "./forms.ts"
 import { GeoIp } from "./geoip.ts"
-import { originAllowed } from "./ingest-rules.ts"
+import { isBot, originAllowed } from "./ingest-rules.ts"
 import { makeId } from "./keys.ts"
 import { validateSubmission } from "./submission-rules.ts"
 import { Projects } from "./projects.ts"
+import { makeRateLimit } from "./rate-limit.ts"
 import { SESSION_TIMEOUT_MINUTES } from "./sessions.ts"
 import { Visitors } from "./visitors.ts"
 
@@ -65,7 +70,10 @@ export class Submissions extends Context.Service<Submissions, {
     formName: string,
     payload: SubmitPayload,
     request: RequestContext
-  ) => Effect.Effect<{ readonly id: SubmissionId }, UnknownKey | OriginNotAllowed | FormNotFound | SubmissionInvalid>
+  ) => Effect.Effect<
+    { readonly id: SubmissionId },
+    UnknownKey | OriginNotAllowed | TooManySubmissions | FormNotFound | SubmissionInvalid
+  >
   /** A Form's Submissions in one Environment, newest first. Any Member of the Project may look. */
   readonly list: (
     member: MemberId,
@@ -82,6 +90,8 @@ export class Submissions extends Context.Service<Submissions, {
       const projects = yield* Projects
       const geoIp = yield* GeoIp
       const visitors = yield* Visitors
+      // Per client IP and Environment. Requests without a known IP share one bucket.
+      const rateLimit = makeRateLimit({ limit: SUBMIT_RATE_LIMIT, windowMs: 60_000 })
 
       const environmentByKey = (key: string) =>
         sql<{ id: string; projectId: string; allowedOrigins: ReadonlyArray<string>; trackingMode: string }>`
@@ -110,6 +120,11 @@ export class Submissions extends Context.Service<Submissions, {
           return { visitorId, sessionId: session?.id ?? null }
         }).pipe(Effect.orDie)
 
+      /** The answer to a Submission that is dropped silently: a success with an ID nothing is stored under. */
+      const dropped = () => ({ id: SubmissionId.make(makeId("sub")) })
+
+      const filled = (honeypot: string | undefined) => honeypot !== undefined && honeypot.trim() !== ""
+
       const send = Effect.fn("Submissions.send")(function*(
         key: string,
         formName: string,
@@ -131,6 +146,12 @@ export class Submissions extends Context.Service<Submissions, {
             message: `This Environment doesn't accept Submissions from ${request.origin}. Add it to the Environment's allowed origins.`
           })
         }
+        if (!rateLimit.take(`${environment.id} ${request.ip ?? ""}`, yield* Clock.currentTimeMillis)) {
+          return yield* new TooManySubmissions({ message: "Too many Submissions from this address. Try again in a minute." })
+        }
+        // Bots are dropped silently, as with Events: they get what looks like a success.
+        if (isBot(request.userAgent ?? undefined)) return dropped()
+        if (filled(payload[HONEYPOT_FIELD])) return dropped()
         const form = yield* forms.byName(environment.projectId, formName)
         const values = validateSubmission(form.fields, payload.values)
         if (Result.isFailure(values)) return yield* values.failure

@@ -369,7 +369,7 @@ describe("Submissions", () => {
     await site.page.click("text=Subscribe >> nth=-1")
   }
 
-  it("submit(form, values) sends the values and page URL to the Form, as a text/plain POST with the key", async () => {
+  it("submit(form, values) sends the values, the page URL and an empty honeypot field to the Form, as a text/plain POST with the key", async () => {
     const site = await openPlayground(browser())
     await site.goto("/subscribe?from=nav")
     await site.waitForEvents(1)
@@ -380,7 +380,7 @@ describe("Submissions", () => {
       form: "subscribers",
       method: "POST",
       contentType: "text/plain;charset=UTF-8",
-      body: { values: { email: "ada@example.com", reason: "Curious" }, pageUrl: `${PLAYGROUND}/subscribe?from=nav` }
+      body: { values: { email: "ada@example.com", reason: "Curious" }, pageUrl: `${PLAYGROUND}/subscribe?from=nav`, _website: "" }
     }])
   })
 
