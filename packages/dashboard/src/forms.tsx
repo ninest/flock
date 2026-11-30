@@ -13,6 +13,7 @@ import {
 import { Link } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 import { request } from "./api.ts"
+import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
 import { countryName, formatCount } from "./format.ts"
 import { type ProjectSearch, sharedSearch } from "./project-search.ts"
 import { formatStart } from "./sessions.tsx"
@@ -49,7 +50,7 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
     return (
       <div className="page">
         <p><Link to="/projects/$projectId" params={{ projectId }} search={{ ...back, tab: "forms" }}>← Forms</Link></p>
-        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
+        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} isOwner={isOwner} onChange={reload} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
       </div>
     )
   }
@@ -160,12 +161,14 @@ const NewFormEditor = ({ projectId, onDone }: { projectId: ProjectId; onDone: ()
   )
 }
 
-/** One Form: its fields and its Submissions in the selected Environment. */
-const FormPage = ({ projectId, form, environment, timeZone }: {
+/** One Form: its fields, how to send to it, and its Submissions in the selected Environment. */
+const FormPage = ({ projectId, form, environment, timeZone, isOwner, onChange }: {
   projectId: ProjectId
   form: Form
   environment: Environment
   timeZone: string
+  isOwner: boolean
+  onChange: () => void
 }) => (
   <>
     <div className="section-head">
@@ -190,10 +193,68 @@ const FormPage = ({ projectId, form, environment, timeZone }: {
         </div>
       ))}
     </Rows>
+    <h2>Sending</h2>
+    <p className="dim">From a page that loads the Flock script:</p>
+    <Snippet label="flock.submit snippet" text={scriptSnippet(form)} />
+    <p className="dim">Or a plain HTML form, which needs no JavaScript:</p>
+    <Snippet label="HTML form snippet" text={htmlSnippet(form, { origin: window.location.origin, key: environment.key })} />
+    <RedirectSetting key={form.redirectUrl ?? ""} projectId={projectId} form={form} isOwner={isOwner} onChange={onChange} />
     <h2>Submissions</h2>
     <SubmissionRows key={`${environment.id}-${form.name}`} form={form} environment={environment} timeZone={timeZone} />
   </>
 )
+
+const Snippet = ({ label, text }: { label: string; text: string }) => {
+  const [copied, setCopied] = useState(false)
+  const copy = () =>
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  return (
+    <div style={{ position: "relative" }}>
+      <pre className="snippet" aria-label={label}>{text}</pre>
+      <button type="button" className="link" onClick={copy} style={{ position: "absolute", top: 8, right: 8 }}>{copied ? "Copied" : "Copy"}</button>
+    </div>
+  )
+}
+
+/**
+ * Where a plain HTML form lands after posting. The page gets `flock=success`, or `flock=error`
+ * with `flock_code` and `flock_field`, in its query string.
+ */
+const RedirectSetting = ({ projectId, form, isOwner, onChange }: { projectId: ProjectId; form: Form; isOwner: boolean; onChange: () => void }) => {
+  const action = useAction()
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const value = String(new FormData(event.currentTarget).get("redirectUrl")).trim()
+    void action.run(async () => {
+      await request((api) =>
+        api.forms.update({ params: { projectId, formName: form.name }, payload: { redirectUrl: value === "" ? null : value } })
+      )
+      onChange()
+    })
+  }
+  const hint = (
+    <p className="dim">
+      After a plain HTML post the visitor lands here, with <code>flock=success</code> or <code>flock=error&amp;flock_code=…&amp;flock_field=…</code> added to the URL.
+    </p>
+  )
+  if (!isOwner) {
+    return <>{hint}<p>Redirects to: {form.redirectUrl ?? "the page the form is on"}</p></>
+  }
+  return (
+    <form onSubmit={save} className="form">
+      <label className="field">
+        Redirect URL (empty: back to the page the form is on)
+        <input name="redirectUrl" type="url" defaultValue={form.redirectUrl ?? ""} placeholder="https://example.com/thanks" />
+      </label>
+      {hint}
+      {action.alert}
+      <div className="actions"><button type="submit" className="btn" disabled={action.busy}>Save</button></div>
+    </form>
+  )
+}
 
 /** A Submission value as text: strings as they are, everything else as JSON. */
 const showValue = (value: unknown) => value === undefined ? "" : typeof value === "string" ? value : JSON.stringify(value)
