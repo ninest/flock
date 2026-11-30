@@ -167,11 +167,12 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
       assert.deepStrictEqual(
         submissions.map((s) => ({ ...s, id: s.id as string, receivedAt: DateTime.formatIso(s.receivedAt) })),
         [
-          { id: second.body.id as string, receivedAt: "2026-03-01T10:05:00.000Z", values: { email: "bob@example.com" }, pageUrl: null, country: null, visitorId: null, sessionId: null },
+          { id: second.body.id as string, receivedAt: "2026-03-01T10:05:00.000Z", values: { email: "bob@example.com" }, status: "held", pageUrl: null, country: null, visitorId: null, sessionId: null },
           {
             id: first.body.id as string,
             receivedAt: "2026-03-01T10:00:00.000Z",
             values: { email: "ada@example.com", reason: "Curious" },
+            status: "held",
             pageUrl: "https://example.com/blog/hello",
             country: "DE",
             visitorId: null,

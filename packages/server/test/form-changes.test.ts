@@ -35,6 +35,8 @@ const projectWithForm = (
         name: "subscribers",
         label: "Subscribers",
         visibility: options.visibility ?? "private",
+        // Shown immediately: these tests are about fields, not Moderation (moderation.test.ts).
+        moderation: "show",
         fields: options.fields ?? subscriberFields
       }
     })

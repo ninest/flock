@@ -141,6 +141,12 @@ const Tabs = ({ section, chrome, environment }: { section: Section; chrome: Proj
     [environment.id, JSON.stringify(filters ?? [])],
     10_000
   )
+  const { data: pendingCounts } = usePoll(
+    () => request((api) => api.forms.pending({ params: { environmentId: environment.id } })),
+    [environment.id],
+    30_000
+  )
+  const held = Object.values(pendingCounts ?? {}).reduce((sum, n) => sum + n, 0)
   const base = sharedSearch(chrome.search)
   // Only the tab itself is current, not a page under it such as a Session.
   const exact = { exact: true }
@@ -162,7 +168,14 @@ const Tabs = ({ section, chrome, environment }: { section: Section; chrome: Proj
           Visitors
         </Link>
       )}
-      <Link to="/projects/$projectId" params={params} activeOptions={exact} search={{ ...base, tab: "forms" }} aria-current={section === "forms" ? "page" : undefined}>Forms</Link>
+      <Link to="/projects/$projectId" params={params} activeOptions={exact} search={{ ...base, tab: "forms" }} aria-current={section === "forms" ? "page" : undefined}>
+        Forms
+        {held > 0 && (
+          <em className="pending" data-testid="pending-submissions" title={`${formatCount(held)} ${held === 1 ? "Submission" : "Submissions"} awaiting approval`}>
+            {formatCount(held)}
+          </em>
+        )}
+      </Link>
     </nav>
   )
 }

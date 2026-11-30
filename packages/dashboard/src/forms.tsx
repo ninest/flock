@@ -1,16 +1,20 @@
 // The Forms tab: a Project's Forms, a new Form with its fields (owners), and one Form's
 // Submissions in the selected Environment, newest first (ADR 0006). Owners change a Form's
 // label and fields and delete it; a removed field's values still show on its Submissions.
+// Public Forms have Moderation: the list and the tab show how many Submissions await approval, and
+// owners approve, hide, unhide or delete Submissions, one at a time or several at once.
 import {
   currentFields,
   type Environment,
   type FieldType,
   type Form,
   hasMaxLength,
+  type ModerationAction,
   MAX_LENGTH,
   type NewFormField,
   type ProjectId,
-  type Submission
+  type Submission,
+  type SubmissionStatus
 } from "@flock/shared"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
@@ -45,6 +49,11 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
   isOwner: boolean
 }) => {
   const { data: forms, error, reload } = usePoll(() => request((api) => api.forms.list({ params: { projectId } })), [projectId])
+  const { data: pendingCounts } = usePoll(
+    () => request((api) => api.forms.pending({ params: { environmentId: environment.id } })),
+    [environment.id],
+    30_000
+  )
   const [creating, setCreating] = useState(false)
   const open = search.form === undefined ? undefined : forms?.find((f) => f.name === search.form)
   const back = sharedSearch(search)
@@ -66,12 +75,17 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
       {!forms ? pending(error, "Forms") : forms.length === 0 ? (
         <Notice>No Forms yet. A Form collects data your sites send, such as subscribers or feedback.</Notice>
       ) : (
-        <Rows variant="end" testId="forms" columns={[{ label: "Form" }, { label: "URL name", width: 200 }, { label: "Fields", width: 64, wide: true }]}>
+        <Rows variant="end" testId="forms" columns={[{ label: "Form" }, { label: "URL name", width: 200 }, { label: "Fields", width: 64, wide: true }, { label: "Pending", width: 72 }]}>
           {forms.map((form) => (
             <Link key={form.id} role="row" className="row" to="/projects/$projectId" params={{ projectId }} search={{ ...back, tab: "forms", form: form.name }}>
               <span style={{ fontWeight: 500 }}>{form.label}</span>
               <span style={{ fontFamily: "var(--mono)" }}>{form.name}</span>
               <span {...wide}>{formatCount(currentFields(form.fields).length)}</span>
+              <span>
+                {(pendingCounts?.[form.name] ?? 0) > 0
+                  ? <span className="pending-count" data-testid="form-pending" title="Submissions awaiting approval">{formatCount(pendingCounts![form.name]!)}</span>
+                  : "–"}
+              </span>
             </Link>
           ))}
         </Rows>
@@ -237,8 +251,27 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
         : <>Visibility: {isPublic ? "public" : "private"}</>}
     </p>
     {isPublic && (
+      <p>
+        {isOwner
+          ? (
+            <label>
+              Moderation{" "}
+              <select
+                value={form.moderation}
+                disabled={action.busy}
+                onChange={(e) => change((api) => api.forms.update({ params: { projectId, formName }, payload: { moderation: e.target.value as Form["moderation"] } }))}
+              >
+                <option value="hold">Hold new Submissions until approved</option>
+                <option value="show">Show new Submissions immediately</option>
+              </select>
+            </label>
+          )
+          : <>Moderation: {form.moderation === "hold" ? "new Submissions are held until approved" : "new Submissions show immediately"}</>}
+      </p>
+    )}
+    {isPublic && (
       <p className="dim">
-        Sites read Submissions, without Private fields, from{" "}
+        Sites read visible Submissions, without Private fields, from{" "}
         <code>GET {location.origin}/api/forms/{environment.key}/{form.name}/submissions</code>. Add <code>?field=value</code> to filter.
       </p>
     )}
@@ -303,7 +336,7 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
     <Snippet label="HTML form snippet" text={htmlSnippet(form, { origin: window.location.origin, key: environment.key })} />
     <RedirectSetting key={form.redirectUrl ?? ""} projectId={projectId} form={form} isOwner={isOwner} onChange={onChanged} />
     <h2>Submissions</h2>
-    <SubmissionRows key={`${environment.id}-${form.name}`} projectId={projectId} form={form} environment={environment} timeZone={timeZone} back={back} />
+    <SubmissionRows key={`${environment.id}-${form.name}`} projectId={projectId} form={form} environment={environment} timeZone={timeZone} back={back} isOwner={isOwner} />
   </>
   )
 }
@@ -388,6 +421,9 @@ const RedirectSetting = ({ projectId, form, isOwner, onChange }: { projectId: Pr
   )
 }
 
+const STATUS_LABEL: Record<SubmissionStatus, string> = { held: "Awaiting approval", visible: "Visible", hidden: "Hidden" }
+const ACTION_LABEL: Record<ModerationAction, string> = { approve: "Approve", hide: "Hide", unhide: "Unhide", delete: "Delete" }
+
 /** A Submission value as text: strings as they are, everything else as JSON. */
 const showValue = (value: unknown) => value === undefined ? "" : typeof value === "string" ? value : JSON.stringify(value)
 
@@ -395,18 +431,48 @@ const showValue = (value: unknown) => value === undefined ? "" : typeof value ==
  * Newest first. The first page refreshes every 30 seconds until "Show more" loads an older page;
  * from then on the list is a snapshot, so the pages line up.
  */
-const SubmissionRows = ({ projectId, form, environment, timeZone, back }: {
+const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner }: {
   projectId: ProjectId
   form: Form
   environment: Environment
   timeZone: string
   /** The search to keep on links out (the Environment and time range). */
   back: ProjectSearch
+  isOwner: boolean
 }) => {
+  // Moderation only matters on public Forms; a private Form's list shows no statuses.
+  const moderated = form.visibility === "public"
+  const [status, setStatus] = useState<SubmissionStatus | undefined>(undefined)
+  const shownStatus = moderated ? status : undefined
   const load = (cursor?: string) =>
-    request((api) => api.forms.submissions({ params: { environmentId: environment.id, formName: form.name }, query: { cursor } }))
+    request((api) => api.forms.submissions({ params: { environmentId: environment.id, formName: form.name }, query: { cursor, status: shownStatus } }))
   const [older, setOlder] = useState<{ submissions: ReadonlyArray<Submission>; cursor: string | null | undefined }>({ submissions: [], cursor: undefined })
-  const { data, error } = usePoll(() => load(), [environment.id, form.name], 30_000, () => older.cursor === undefined)
+  const { data, error, reload } = usePoll(() => load(), [environment.id, form.name, shownStatus], 30_000, () => older.cursor === undefined)
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  const action = useAction()
+  const canModerate = moderated && isOwner
+  const moderate = (what: ModerationAction, ids: ReadonlyArray<string>) => {
+    if (ids.length === 0) return
+    if (what === "delete" && !window.confirm(`Delete ${ids.length === 1 ? "this Submission" : `${formatCount(ids.length)} Submissions`} for good? This can't be undone.`)) return
+    void action.run(async () => {
+      await request((api) => api.forms.moderate({ params: { environmentId: environment.id, formName: form.name }, payload: { action: what, ids } }))
+      setSelected(new Set())
+      setOlder({ submissions: [], cursor: undefined })
+      reload()
+    })
+  }
+  const filterBy = (next: SubmissionStatus | undefined) => {
+    setStatus(next)
+    setSelected(new Set())
+    setOlder({ submissions: [], cursor: undefined })
+  }
+  const toggle = (id: string, on: boolean) =>
+    setSelected((all) => {
+      const next = new Set(all)
+      if (on) next.add(id)
+      else next.delete(id)
+      return next
+    })
   const [loading, setLoading] = useState(false)
   const now = useNow()
   const cursor = older.cursor === undefined ? data?.nextCursor ?? null : older.cursor
@@ -421,12 +487,37 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back }: {
       setLoading(false)
     }
   }
+  const chosen = [...selected]
   return (
     <>
+      {moderated && (
+        <div className="inline-form">
+          <label>
+            Show{" "}
+            <select aria-label="Submission status" value={status ?? ""} onChange={(e) => filterBy(e.target.value === "" ? undefined : e.target.value as SubmissionStatus)}>
+              <option value="">All</option>
+              <option value="held">Awaiting approval</option>
+              <option value="visible">Visible</option>
+              <option value="hidden">Hidden</option>
+            </select>
+          </label>
+          {canModerate && chosen.length > 0 && (
+            <span className="actions" data-testid="bulk-moderation">
+              <span>{formatCount(chosen.length)} selected:</span>
+              {(["approve", "hide", "unhide", "delete"] as const).map((what) => (
+                <button key={what} type="button" className="link" disabled={action.busy} onClick={() => moderate(what, chosen)}>{ACTION_LABEL[what]}</button>
+              ))}
+            </span>
+          )}
+        </div>
+      )}
+      {action.alert}
       <Rows
         testId="submissions"
         columns={[
+          ...(canModerate ? [{ label: "", width: 28 }] : []),
           { label: "Values" },
+          ...(moderated ? [{ label: "Status", width: 132 }] : []),
           { label: "Received", width: 132 },
           { label: "Page", width: 260, wide: true },
           { label: "Country", width: 132, wide: true },
@@ -434,9 +525,14 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back }: {
         ]}
       >
         {!data ? pending(error, "Submissions") : submissions.length === 0 ? (
-          <Notice>No Submissions in {environment.name} yet.</Notice>
+          <Notice>{shownStatus === undefined ? `No Submissions in ${environment.name} yet.` : `No ${STATUS_LABEL[shownStatus].toLowerCase()} Submissions in ${environment.name}.`}</Notice>
         ) : submissions.map((s) => (
           <div key={s.id} role="row" className="row" style={{ alignItems: "start" }}>
+            {canModerate && (
+              <span>
+                <input type="checkbox" aria-label="Select Submission" checked={selected.has(s.id)} onChange={(e) => toggle(s.id, e.target.checked)} />
+              </span>
+            )}
             <dl className="submission-values">
               {form.fields.filter((f) => f.name in s.values).map((f) => (
                 <div key={f.name}>
@@ -445,6 +541,20 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back }: {
                 </div>
               ))}
             </dl>
+            {moderated && (
+              <span style={{ display: "grid", justifyItems: "start" }}>
+                <span className={s.status === "held" ? "pending-count" : undefined} data-testid="submission-status">{STATUS_LABEL[s.status]}</span>
+                {canModerate && (
+                  <span className="actions">
+                    {s.status === "held" && <button type="button" className="link" disabled={action.busy} onClick={() => moderate("approve", [s.id])}>Approve</button>}
+                    {s.status === "hidden"
+                      ? <button type="button" className="link" disabled={action.busy} onClick={() => moderate("unhide", [s.id])}>Unhide</button>
+                      : <button type="button" className="link" disabled={action.busy} onClick={() => moderate("hide", [s.id])}>Hide</button>}
+                    <button type="button" className="link" disabled={action.busy} onClick={() => moderate("delete", [s.id])}>Delete</button>
+                  </span>
+                )}
+              </span>
+            )}
             <span>{formatStart(s.receivedAt, timeZone, now)}</span>
             <span {...wide} title={s.pageUrl ?? undefined} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{s.pageUrl ?? "–"}</span>
             <span {...wide}>{s.country === null ? "Unknown" : countryName(s.country)}</span>

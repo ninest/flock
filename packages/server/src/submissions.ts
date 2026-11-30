@@ -1,5 +1,7 @@
 // Submissions: values a site sends to a Form, kept in the Environment whose key they came with.
 // They are not Events (ADR 0006): they never pass through ingest, reports or retention.
+// Moderation: a Submission starts held or visible by its Form's Moderation; only visible ones are
+// read through the public read API.
 // Pipeline: key -> Environment, Origin rule, rate limit (admit), bot filter and honeypot (unwanted), Form,
 // validation (submission-rules.ts; plain HTML posts converted by fromFormPost first), country,
 // Visitor and Session (persistent Tracking mode only), insert. No Event is created.
@@ -14,12 +16,16 @@ import {
   FormNotFound,
   HONEYPOT_FIELD,
   type MemberId,
+  type Moderate,
+  type PendingCounts,
+  ProjectOwnerRequired,
   PUBLIC_PAGE_SIZE,
   type PublicSubmissionList,
   type Submission,
   SubmissionId,
   type SubmissionInvalid,
   type SubmissionList,
+  type SubmissionStatus,
   type SubmissionValues,
   type SubmitFormPost,
   SubmissionFilterInvalid,
@@ -94,6 +100,7 @@ interface Row {
   readonly id: string
   /** JSON text: read as jsonb, the client would camel-case field names such as `post_id`. */
   readonly values: string
+  readonly status: SubmissionStatus
   readonly pageUrl: string | null
   readonly country: string | null
   readonly receivedAt: Date
@@ -105,6 +112,7 @@ const toSubmission = (row: Row): Submission => ({
   id: SubmissionId.make(row.id),
   receivedAt: DateTime.makeUnsafe(row.receivedAt),
   values: JSON.parse(row.values),
+  status: row.status,
   pageUrl: row.pageUrl,
   country: row.country,
   visitorId: row.visitorId,
@@ -167,13 +175,25 @@ export class Submissions extends Context.Service<Submissions, {
     formName: string,
     query: PublicQuery
   ) => Effect.Effect<PublicSubmissionList, UnknownKey | FormNotFound | SubmissionFilterInvalid>
-  /** A Form's Submissions in one Environment, newest first. Any Member of the Project may look. */
+  /**
+   * A Form's Submissions in one Environment, newest first, optionally only those in one status.
+   * Any Member of the Project may look.
+   */
   readonly list: (
     member: MemberId,
     environment: EnvironmentId,
     formName: string,
-    cursor: string | undefined
+    query: { readonly cursor?: string | undefined; readonly status?: SubmissionStatus | undefined }
   ) => Effect.Effect<SubmissionList, EnvironmentNotFound | FormNotFound>
+  /** Approves, hides, unhides or deletes Submissions of a Form in one Environment. Owners only. */
+  readonly moderate: (
+    member: MemberId,
+    environment: EnvironmentId,
+    formName: string,
+    moderate: Moderate
+  ) => Effect.Effect<{ readonly changed: number }, EnvironmentNotFound | ProjectOwnerRequired | FormNotFound>
+  /** Held Submissions per public Form in one Environment. Any Member of the Project may look. */
+  readonly pending: (member: MemberId, environment: EnvironmentId) => Effect.Effect<PendingCounts, EnvironmentNotFound>
 }>()("flock/Submissions") {
   static readonly layer = Layer.effect(
     Submissions,
@@ -268,12 +288,16 @@ export class Submissions extends Context.Service<Submissions, {
             ? yield* linkSender(environment.id, environment.projectId, distinctId, receivedAt)
             : { visitorId: null, sessionId: null }
           const id = SubmissionId.make(makeId("sub"))
+          // Held or shown by the Form's Moderation, whatever its visibility: a private Form made
+          // public later doesn't publish what was sent to it while it held Submissions.
+          const status: SubmissionStatus = form.moderation === "show" ? "visible" : "held"
           yield* sql`INSERT INTO submission ${
             sql.insert({
               id,
               formId: form.id,
               environmentId: environment.id,
               values: sql.json(checked.success),
+              status,
               pageUrl,
               country: location.country,
               receivedAt: DateTime.toDateUtc(receivedAt),
@@ -314,14 +338,20 @@ export class Submissions extends Context.Service<Submissions, {
         return { location: withMarker(target, Result.isSuccess(result) ? { status: "success" } : markerFor(result.failure)) }
       })
 
-      const list = (member: MemberId, environmentId: EnvironmentId, formName: string, cursor: string | undefined) =>
+      const list = (
+        member: MemberId,
+        environmentId: EnvironmentId,
+        formName: string,
+        query: { readonly cursor?: string | undefined; readonly status?: SubmissionStatus | undefined }
+      ) =>
         Effect.gen(function*() {
           const environment = yield* projects.environment(member, environmentId)
           const form = yield* forms.byName(environment.projectId, formName)
-          const after = decodeCursor(cursor)
+          const after = decodeCursor(query.cursor)
           const rows = yield* sql<Row>`
-            SELECT id, "values"::text AS "values", page_url, country, received_at, visitor_id, session_id FROM submission
+            SELECT id, "values"::text AS "values", status, page_url, country, received_at, visitor_id, session_id FROM submission
             WHERE form_id = ${form.id} AND environment_id = ${environmentId}
+              ${query.status === undefined ? sql`` : sql`AND status = ${query.status}`}
               ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
             ORDER BY received_at DESC, id DESC
             LIMIT ${PAGE_SIZE + 1}`.pipe(Effect.orDie)
@@ -330,6 +360,48 @@ export class Submissions extends Context.Service<Submissions, {
             submissions: page.map(toSubmission),
             nextCursor: rows.length > PAGE_SIZE ? encodeCursor(page[page.length - 1]!) : null
           }
+        })
+
+      /** Which status each action moves Submissions from, and to. */
+      const transitions = {
+        approve: { from: ["held"], to: "visible" },
+        hide: { from: ["held", "visible"], to: "hidden" },
+        unhide: { from: ["hidden"], to: "visible" }
+      } as const
+
+      const moderate = Effect.fn("Submissions.moderate")(function*(
+        member: MemberId,
+        environmentId: EnvironmentId,
+        formName: string,
+        { action, ids }: Moderate
+      ) {
+        const environment = yield* projects.environment(member, environmentId)
+        if (environment.role !== "owner") {
+          return yield* new ProjectOwnerRequired({ message: "Only a Project owner can moderate Submissions" })
+        }
+        const form = yield* forms.byName(environment.projectId, formName)
+        const mine = sql`form_id = ${form.id} AND environment_id = ${environmentId} AND id IN ${sql.in(ids)}`
+        const rows = action === "delete"
+          ? yield* sql<{ id: string }>`DELETE FROM submission WHERE ${mine} RETURNING id`.pipe(Effect.orDie)
+          : yield* sql<{ id: string }>`
+              UPDATE submission SET status = ${transitions[action].to}
+              WHERE ${mine} AND status IN ${sql.in(transitions[action].from)}
+              RETURNING id`.pipe(Effect.orDie)
+        return { changed: rows.length }
+      })
+
+      const pending = (member: MemberId, environmentId: EnvironmentId) =>
+        Effect.gen(function*() {
+          const environment = yield* projects.environment(member, environmentId)
+          const rows = yield* sql<{ name: string; held: number }>`
+            SELECT f.name, (
+              SELECT count(*)::int FROM submission s
+              WHERE s.form_id = f.id AND s.environment_id = ${environmentId} AND s.status = 'held'
+            ) AS held
+            FROM form f
+            WHERE f.project_id = ${environment.projectId} AND f.visibility = 'public'
+            ORDER BY f.name`.pipe(Effect.orDie)
+          return Object.fromEntries(rows.map((row) => [row.name, row.held]))
         })
 
       /** One `field = value` condition per filter, on public non-JSON fields only. */
@@ -366,8 +438,8 @@ export class Submissions extends Context.Service<Submissions, {
         const after = decodeCursor(query.cursor)
         const limit = query.limit ?? PUBLIC_PAGE_SIZE.default
         const rows = yield* sql<Row>`
-          SELECT id, "values"::text AS "values", page_url, country, received_at FROM submission
-          WHERE form_id = ${form.id} AND environment_id = ${environment.id}
+          SELECT id, "values"::text AS "values", status, page_url, country, received_at FROM submission
+          WHERE form_id = ${form.id} AND environment_id = ${environment.id} AND status = 'visible'
             ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
             ${filters.length === 0 ? sql`` : sql`AND ${sql.and(filters)}`}
           ORDER BY received_at DESC, id DESC
@@ -384,7 +456,7 @@ export class Submissions extends Context.Service<Submissions, {
         }
       })
 
-      return Submissions.of({ send, sendFormPost, read, list })
+      return Submissions.of({ send, sendFormPost, read, list, moderate, pending })
     })
   )
 }

@@ -41,6 +41,37 @@ export const JSON_FIELD_MAX_BYTES = 8 * 1024
 export const FormVisibility = Schema.Literals(["public", "private"])
 export type FormVisibility = typeof FormVisibility.Type
 
+/**
+ * A public Form's Moderation: `hold` keeps new Submissions from the read API until an owner
+ * approves them (the default); `show` makes them visible straight away.
+ */
+export const Moderation = Schema.Literals(["hold", "show"])
+export type Moderation = typeof Moderation.Type
+
+/**
+ * Where a Submission stands in Moderation: `held` for approval, `visible` (the read API shows it
+ * if its Form is public), or `hidden` by an owner. Deleting a Submission removes it outright.
+ */
+export const SubmissionStatus = Schema.Literals(["held", "visible", "hidden"])
+export type SubmissionStatus = typeof SubmissionStatus.Type
+
+/**
+ * What an owner does to Submissions: `approve` a held one, `hide` a held or visible one, `unhide`
+ * a hidden one, or `delete` any for good. Submissions not in a state the action applies to are
+ * left as they are.
+ */
+export const ModerationAction = Schema.Literals(["approve", "hide", "unhide", "delete"])
+export type ModerationAction = typeof ModerationAction.Type
+
+/** The most Submissions one moderation request acts on. */
+export const MODERATE_MAX = 500
+
+export const Moderate = Schema.Struct({
+  action: ModerationAction,
+  ids: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(MODERATE_MAX))
+})
+export type Moderate = typeof Moderate.Type
+
 export const hasMaxLength = (type: FieldType): type is "text" | "long_text" => type === "text" || type === "long_text"
 
 export const FormField = Schema.Struct({
@@ -81,6 +112,8 @@ export const Form = Schema.Struct({
   name: Schema.String,
   label: Schema.String,
   visibility: FormVisibility,
+  /** Whether new Submissions are held for approval or shown straight away; matters on public Forms. */
+  moderation: Moderation,
   /** In the order they were declared. */
   fields: Schema.Array(FormField),
   /** Where a plain HTML `<form>` post lands afterwards; null sends it back to the page it came from. */
@@ -94,6 +127,8 @@ export const NewForm = Schema.Struct({
   label: FormLabel,
   /** Defaults to private. */
   visibility: Schema.optional(FormVisibility),
+  /** Defaults to `hold`. */
+  moderation: Schema.optional(Moderation),
   fields: Schema.Array(NewFormField)
 })
 export type NewForm = typeof NewForm.Type
@@ -120,6 +155,8 @@ export const FormChanges = Schema.Struct({
   name: Schema.optional(Schema.String),
   label: Schema.optional(FormLabel),
   visibility: Schema.optional(FormVisibility),
+  /** Applies to Submissions sent from now on. */
+  moderation: Schema.optional(Moderation),
   /** Where plain HTML `<form>` posts redirect; null sends them back to the page they came from. */
   redirectUrl: Schema.optional(Schema.NullOr(HttpUrl))
 })
@@ -166,6 +203,7 @@ export const Submission = Schema.Struct({
   id: SubmissionId,
   receivedAt: Schema.DateTimeUtcFromString,
   values: SubmissionValues,
+  status: SubmissionStatus,
   /** The page it was sent from, if known. */
   pageUrl: Schema.NullOr(Schema.String),
   /** ISO country code from GeoIP, if known. */
@@ -268,6 +306,13 @@ export class TooManySubmissions extends Schema.TaggedError<TooManySubmissions>()
 /** How many Submissions one IP may send to one Environment each minute. */
 export const SUBMIT_RATE_LIMIT = 10
 
+/**
+ * How many Submissions each public Form holds for approval in one Environment, by URL name
+ * (zero included). Private Forms are left out: nothing is published from them.
+ */
+export const PendingCounts = Schema.Record(Schema.String, Schema.Number)
+export type PendingCounts = typeof PendingCounts.Type
+
 /** A Project's Forms. Anyone the Project is shared with reads them; only owners create them. */
 export class FormsGroup extends HttpApiGroup.make("forms")
   .add(
@@ -326,9 +371,25 @@ export class FormsGroup extends HttpApiGroup.make("forms")
     /** A Form's Submissions in one Environment, newest first, 50 a page. */
     HttpApiEndpoint.get("submissions", "/environments/:environmentId/forms/:formName/submissions", {
       params: { environmentId: EnvironmentId, formName: Schema.String },
-      query: { cursor: Schema.optional(Schema.String) },
+      query: { cursor: Schema.optional(Schema.String), status: Schema.optional(SubmissionStatus) },
       success: SubmissionList,
       error: [EnvironmentNotFound, FormNotFound]
+    }),
+    /**
+     * Owners only. Approves, hides, unhides or deletes the given Submissions of a Form in one
+     * Environment. `changed` counts those the action applied to; unknown IDs are ignored.
+     */
+    HttpApiEndpoint.post("moderate", "/environments/:environmentId/forms/:formName/submissions/moderate", {
+      params: { environmentId: EnvironmentId, formName: Schema.String },
+      payload: Moderate,
+      success: Schema.Struct({ changed: Schema.Number }),
+      error: [EnvironmentNotFound, ProjectOwnerRequired, FormNotFound]
+    }),
+    /** The pending badge: held Submissions per public Form in one Environment. */
+    HttpApiEndpoint.get("pending", "/environments/:environmentId/pending-submissions", {
+      params: { environmentId: EnvironmentId },
+      success: PendingCounts,
+      error: EnvironmentNotFound
     })
   )
   .middleware(MemberAuth)

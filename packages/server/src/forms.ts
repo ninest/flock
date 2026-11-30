@@ -7,6 +7,7 @@ import {
   type FormChanges,
   type FormField,
   type FormVisibility,
+  type Moderation,
   FormId,
   FormInvalid,
   FormNameTaken,
@@ -30,6 +31,7 @@ interface Row {
   readonly name: string
   readonly label: string
   readonly visibility: FormVisibility
+  readonly moderation: Moderation
   /** Fields stored before Private fields or removing fields existed lack `private` and `removed`. */
   readonly fields: ReadonlyArray<Omit<FormField, "private" | "removed"> & { readonly private?: boolean; readonly removed?: boolean }>
   readonly redirectUrl: string | null
@@ -41,6 +43,7 @@ const toForm = (row: Row): Form => ({
   name: row.name,
   label: row.label,
   visibility: row.visibility,
+  moderation: row.moderation,
   fields: row.fields.map((field) => ({ ...field, private: field.private ?? false, removed: field.removed ?? false })),
   redirectUrl: row.redirectUrl,
   createdAt: DateTime.makeUnsafe(row.createdAt)
@@ -131,7 +134,7 @@ export class Forms extends Context.Service<Forms, {
       const projects = yield* Projects
 
       const select = (where: Fragment) =>
-        sql<Row>`SELECT id, name, label, visibility, fields, redirect_url, created_at FROM form WHERE ${where} ORDER BY name`.pipe(
+        sql<Row>`SELECT id, name, label, visibility, moderation, fields, redirect_url, created_at FROM form WHERE ${where} ORDER BY name`.pipe(
           Effect.map((rows) => rows.map(toForm)),
           Effect.orDie
         )
@@ -155,6 +158,7 @@ export class Forms extends Context.Service<Forms, {
                 name: input.name,
                 label: input.label,
                 visibility: input.visibility ?? "private",
+                moderation: input.moderation ?? "hold",
                 fields: sql.json(fields),
                 createdAt: DateTime.toDateUtc(now)
               })
@@ -180,6 +184,9 @@ export class Forms extends Context.Service<Forms, {
             }
             if (changes.visibility !== undefined) {
               yield* sql`UPDATE form SET visibility = ${changes.visibility} WHERE id = ${form.id}`.pipe(Effect.orDie)
+            }
+            if (changes.moderation !== undefined) {
+              yield* sql`UPDATE form SET moderation = ${changes.moderation} WHERE id = ${form.id}`.pipe(Effect.orDie)
             }
             if (changes.redirectUrl !== undefined) {
               yield* sql`UPDATE form SET redirect_url = ${changes.redirectUrl} WHERE id = ${form.id}`.pipe(Effect.orDie)

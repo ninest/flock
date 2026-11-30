@@ -16,7 +16,7 @@ const guestbookFields: ReadonlyArray<NewFormField> = [
   { name: "message", type: "long_text" }
 ]
 
-/** A Project whose Environments allow `SITE`, with a public `guestbook` Form. */
+/** A Project whose Environments allow `SITE`, with a public `guestbook` Form that shows Submissions immediately (Moderation is in moderation.test.ts). */
 const projectWithPublicForm = (
   options: { readonly environments?: ReadonlyArray<string>; readonly fields?: ReadonlyArray<NewFormField> } = {}
 ) =>
@@ -28,7 +28,7 @@ const projectWithPublicForm = (
     }
     yield* h.client.forms.create({
       params: { projectId: project.id },
-      payload: { name: "guestbook", label: "Guestbook", visibility: "public", fields: options.fields ?? guestbookFields }
+      payload: { name: "guestbook", label: "Guestbook", visibility: "public", moderation: "show", fields: options.fields ?? guestbookFields }
     })
     return project
   })

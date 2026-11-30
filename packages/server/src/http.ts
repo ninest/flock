@@ -153,7 +153,10 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
     .handle("updateField", ({ params, payload }) =>
       CurrentMember.use(({ id }) => forms.updateField(id, params.projectId, params.formName, params.fieldName, payload)))
     .handle("submissions", ({ params, query }) =>
-      CurrentMember.use(({ id }) => submissions.list(id, params.environmentId, params.formName, query.cursor)))
+      CurrentMember.use(({ id }) => submissions.list(id, params.environmentId, params.formName, query)))
+    .handle("moderate", ({ params, payload }) =>
+      CurrentMember.use(({ id }) => submissions.moderate(id, params.environmentId, params.formName, payload)))
+    .handle("pending", ({ params }) => CurrentMember.use(({ id }) => submissions.pending(id, params.environmentId)))
 }))
 
 const SubmitHandlers = (trusted: TrustedProxies) =>
