@@ -1,7 +1,7 @@
 // HTTP: the FlockApi handlers, the dashboard and the script as static files.
 import { PgClient } from "@effect/sql-pg"
-import { CurrentMember, FlockApi, Forbidden, InviteNotFound, MemberNotFound, type SubmitFormPost, type SubmitPayload } from "@flock/shared"
-import { Effect, Layer, Option } from "effect"
+import { CurrentMember, FlockApi, Forbidden, InviteNotFound, MemberNotFound, SubmitFormPost } from "@flock/shared"
+import { Effect, Layer, Option, Schema } from "effect"
 import { HttpRouter, type HttpServerRequest, HttpServerResponse, HttpStaticServer } from "effect/http"
 import { HttpApiBuilder, HttpApiMiddleware, HttpApiScalar } from "effect/http-api"
 import { Access, AuthConfig } from "./access.ts"
@@ -169,19 +169,22 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
     .handle("pending", ({ params }) => CurrentMember.use(({ id }) => submissions.pending(id, params.environmentId)))
 }))
 
+const isFormPost = Schema.is(SubmitFormPost)
+
 const SubmitHandlers = (trusted: TrustedProxies) =>
   HttpApiBuilder.group(FlockApi, "submit", Effect.fn(function*(handlers) {
     const submissions = yield* Submissions
     return handlers
       .handle("send", ({ params, payload, request }) => {
         const context = requestContext(request, trusted)
-        if (request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")) {
+        // Only a form-encoded body decodes to all strings: the script's JSON always has `values` as an object.
+        if (isFormPost(payload)) {
           // A plain HTML <form> post: answered with a redirect back to the site.
-          return submissions.sendFormPost(params.key, params.formName, payload as SubmitFormPost, { ...context, referer: request.headers["referer"] ?? null }).pipe(
+          return submissions.sendFormPost(params.key, params.formName, payload, { ...context, referer: request.headers["referer"] ?? null }).pipe(
             Effect.map((sent) => "location" in sent ? HttpServerResponse.redirect(sent.location, { status: 303 }) : sent)
           )
         }
-        return submissions.send(params.key, params.formName, payload as SubmitPayload, context)
+        return submissions.send(params.key, params.formName, payload, context)
       })
       .handle("read", ({ params, query, request }) =>
         submissions.read(params.key, params.formName, {
