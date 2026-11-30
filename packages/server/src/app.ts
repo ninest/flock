@@ -4,6 +4,7 @@
 import { Layer, type Redacted } from "effect"
 import { Access } from "./access.ts"
 import { Annotations } from "./annotations.ts"
+import { GuideLinks } from "./guide-links.ts"
 import { AdminBootstrap } from "./admin-command.ts"
 import { BetterAuth } from "./auth.ts"
 import { Enrichment } from "./enrichment.ts"
@@ -17,7 +18,7 @@ import { Visitors } from "./visitors.ts"
 
 export const AppLive = (databaseUrl: Redacted.Redacted<string>) =>
   Layer.mergeAll(Queries.layer, Seed.layer, EventPartitions.maintenance, AdminBootstrap).pipe(
-    Layer.provideMerge(Annotations.layer),
+    Layer.provideMerge(Layer.mergeAll(Annotations.layer, GuideLinks.layer)),
     Layer.provideMerge(Projects.layer),
     // Ingest owns Events (and, through Sessions, their Sessions); Projects deletes them through it.
     Layer.provideMerge(Ingest.layer),

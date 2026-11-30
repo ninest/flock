@@ -1,0 +1,53 @@
+// Guide links (GLOSSARY.md): secret addresses for a Project guide, made by a Project owner when
+// they copy the setup prompt. One expires 24 hours after it was made, or when revoked; a Project
+// has at most one live link (ADR 0007).
+import { Schema } from "effect"
+import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
+import { ProjectId, ProjectNotFound, ProjectOwnerRequired } from "./domain.ts"
+import { MemberAuth } from "./members.ts"
+
+/** How long a Guide link lives after it was made. Fetching it doesn't extend it. */
+export const GUIDE_LINK_LIFETIME_HOURS = 24
+
+/** A live Guide link: anyone with `url` can read the Project guide until `expiresAt`. */
+export const GuideLink = Schema.Struct({
+  url: Schema.String,
+  expiresAt: Schema.DateTimeUtcFromString
+})
+export type GuideLink = typeof GuideLink.Type
+
+/**
+ * Whether the Project has a live Guide link. With none live, `lastExpiredAt` or `lastRevokedAt`
+ * says how the most recent link ended (at most one is set), and both are null when the Project
+ * never had one.
+ */
+export const GuideLinkState = Schema.Union([
+  Schema.Struct({ live: GuideLink }),
+  Schema.Struct({
+    live: Schema.Null,
+    lastExpiredAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+    lastRevokedAt: Schema.NullOr(Schema.DateTimeUtcFromString)
+  })
+])
+export type GuideLinkState = typeof GuideLinkState.Type
+
+const params = { projectId: ProjectId }
+
+/** A Project's Guide link. Owners only: viewers get ProjectOwnerRequired. */
+export class GuideLinksGroup extends HttpApiGroup.make("guideLinks")
+  .add(
+    HttpApiEndpoint.get("state", "/:projectId/guide-link", {
+      params,
+      success: GuideLinkState,
+      error: [ProjectNotFound, ProjectOwnerRequired]
+    }),
+    /** The live link if there is one, otherwise a new one that lasts 24 hours. Two owners asking at once get the same link. */
+    HttpApiEndpoint.post("getOrCreate", "/:projectId/guide-link", {
+      params,
+      success: GuideLink,
+      error: [ProjectNotFound, ProjectOwnerRequired]
+    })
+  )
+  .middleware(MemberAuth)
+  .prefix("/api/projects")
+  .annotateMerge(OpenApi.annotations({ title: "Guide links" })) {}

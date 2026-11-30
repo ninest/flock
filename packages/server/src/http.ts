@@ -6,11 +6,12 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse, HttpStaticServer } f
 import { HttpApiBuilder, HttpApiMiddleware, HttpApiScalar } from "effect/http-api"
 import { Access, AuthConfig } from "./access.ts"
 import { Annotations } from "./annotations.ts"
+import { GuideLinks } from "./guide-links.ts"
 import { baseUrl } from "./base-url.ts"
 import { clientIp, type TrustedProxies } from "./client-ip.ts"
 import { AuthRoutes, currentMember, MemberAuthLive } from "./auth.ts"
 import type { RequestContext } from "./enrichment.ts"
-import { renderGuide } from "./guide.ts"
+import { renderGuide, renderGuideLinkGone } from "./guide.ts"
 import { Ingest } from "./ingest.ts"
 import { Projects } from "./projects.ts"
 import { Queries } from "./queries.ts"
@@ -136,6 +137,18 @@ const AnnotationsHandlers = HttpApiBuilder.group(FlockApi, "annotations", Effect
       CurrentMember.use(({ id }) => annotations.delete(id, params.projectId, params.annotationId)))
 }))
 
+/** Guide link URLs are on the Instance's base URL, like the guide's own URLs. */
+const GuideLinksHandlers = (trusted: TrustedProxies) =>
+  HttpApiBuilder.group(FlockApi, "guideLinks", Effect.fn(function*(handlers) {
+    const guideLinks = yield* GuideLinks
+    const { publicUrl } = yield* AuthConfig
+    return handlers
+      .handle("state", ({ params, request }) =>
+        CurrentMember.use(({ id }) => guideLinks.state(id, params.projectId, baseUrl(request, publicUrl, trusted))))
+      .handle("getOrCreate", ({ params, request }) =>
+        CurrentMember.use(({ id }) => guideLinks.getOrCreate(id, params.projectId, baseUrl(request, publicUrl, trusted))))
+  }))
+
 const SignInHandlers = HttpApiBuilder.group(FlockApi, "signIn", Effect.fn(function*(handlers) {
   const { oidc, passwordSignIn } = yield* AuthConfig
   const options = { password: passwordSignIn, oidc: Option.match(oidc, { onNone: () => null, onSome: ({ name }) => ({ name }) }) }
@@ -178,7 +191,7 @@ const InstanceHandlers = HttpApiBuilder.group(FlockApi, "instance", Effect.fn(fu
 }))
 
 const ApiRoutes = (trusted: TrustedProxies) => HttpApiBuilder.layer(FlockApi, { openapiPath: "/api/openapi.json" }).pipe(
-  Layer.provide([HealthHandlers, IngestHandlers(trusted), ProjectsHandlers, EnvironmentsHandlers, ReportsHandlers, CustomEventsHandlers, VisitorsHandlers, AnnotationsHandlers, SignInHandlers, MembersHandlers, InstanceHandlers]),
+  Layer.provide([HealthHandlers, IngestHandlers(trusted), ProjectsHandlers, EnvironmentsHandlers, ReportsHandlers, CustomEventsHandlers, VisitorsHandlers, AnnotationsHandlers, GuideLinksHandlers(trusted), SignInHandlers, MembersHandlers, InstanceHandlers]),
   Layer.provide(MemberAuthLive),
   Layer.provide(HttpApiMiddleware.layerProblemDetails({ includeDetails: true }))
 )
@@ -199,21 +212,31 @@ const ScriptRoute = (scriptFile: string) =>
     }).pipe(Effect.orDie)
   )
 
-/** The Integration guide, public Markdown for coding agents. */
+const markdown = (body: string, status = 200) =>
+  HttpServerResponse.text(body, { status, contentType: "text/markdown; charset=utf-8", headers: { "cache-control": "no-store" } })
+
+/**
+ * The guides, public Markdown for coding agents: the Integration guide at /docs, and a Project
+ * guide, built fresh on every fetch, at its Guide link. A link that is unknown, expired or revoked
+ * gets the same 410, which never names a Project.
+ */
 const GuideRoutes = (trusted: TrustedProxies) =>
   Layer.unwrap(Effect.gen(function*() {
     const { publicUrl } = yield* AuthConfig
-    return HttpRouter.add(
-      "GET",
-      "/docs",
-      Effect.gen(function*() {
-        const request = yield* HttpServerRequest.HttpServerRequest
-        return HttpServerResponse.text(renderGuide({ baseUrl: baseUrl(request, publicUrl, trusted) }), {
-          contentType: "text/markdown; charset=utf-8",
-          headers: { "cache-control": "no-store" }
-        })
-      })
-    )
+    const guideLinks = yield* GuideLinks
+    return HttpRouter.addAll([
+      HttpRouter.route("GET", "/docs", (request) => Effect.succeed(markdown(renderGuide({ baseUrl: baseUrl(request, publicUrl, trusted) })))),
+      HttpRouter.route("GET", "/docs/:token", (request) =>
+        Effect.gen(function*() {
+          const { token } = yield* HttpRouter.params
+          const base = baseUrl(request, publicUrl, trusted)
+          const project = yield* guideLinks.guide(token ?? "")
+          return Option.match(project, {
+            onNone: () => markdown(renderGuideLinkGone({ baseUrl: base }), 410),
+            onSome: (project) => markdown(renderGuide({ baseUrl: base, project }))
+          })
+        }))
+    ])
   }))
 
 /**

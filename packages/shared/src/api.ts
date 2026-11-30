@@ -28,6 +28,7 @@ import { filtersField, LiveVisitors, Overview, OverviewQuery, Top, TopQuery } fr
 import { CustomEventsGroup } from "./custom-events.ts"
 import { VisitorsGroup } from "./visitors.ts"
 import { AnnotationsGroup } from "./annotations.ts"
+import { GuideLinksGroup } from "./guide-links.ts"
 import { ProjectNumbers } from "./project-numbers.ts"
 import { SessionDetail, SessionList, SessionNotFound, SessionQuery, SessionsQuery } from "./sessions.ts"
 import { CreatedInvite, Forbidden, Invite, InviteId, InviteNotFound, InstanceSettings, Member, MemberAuth, MemberId, MemberNotFound, SignInOptions } from "./members.ts"
@@ -283,6 +284,7 @@ export class FlockApi extends HttpApi.make("flock")
   .add(CustomEventsGroup)
   .add(VisitorsGroup)
   .add(AnnotationsGroup)
+  .add(GuideLinksGroup)
   .add(SignInGroup)
   .add(MembersGroup)
   .add(InstanceGroup)
