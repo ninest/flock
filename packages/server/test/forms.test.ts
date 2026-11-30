@@ -480,8 +480,8 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
       )
       assert.strictEqual(notHttp.status, 400)
 
-      const viewer = yield* signedIn("vera@example.com")
-      yield* h.client.projects.addMember({ params: { projectId }, payload: { email: "vera@example.com", role: "viewer" } })
+      const viewer = yield* signedIn("vic@example.com")
+      yield* h.client.projects.addMember({ params: { projectId }, payload: { email: "vic@example.com", role: "viewer" } })
       const byViewer = yield* viewer.client.forms.update({
         params: { projectId, formName: "subscribers" },
         payload: { redirectUrl: "https://example.com/elsewhere" }
