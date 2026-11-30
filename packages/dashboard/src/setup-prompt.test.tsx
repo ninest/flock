@@ -26,6 +26,10 @@ const answer = (state: unknown, created?: { url: string; expiresAt: string }) =>
       state = { live: created }
       return json(200, created)
     }
+    if (method === "DELETE") {
+      state = { live: null, lastExpiredAt: null, lastRevokedAt: new Date(NOW).toISOString() }
+      return new Response(null, { status: 204 })
+    }
     return json(200, state)
   }
 }
@@ -43,15 +47,44 @@ afterEach(() => {
 })
 
 const section = (page: HTMLElement) => page.querySelector<HTMLElement>("[data-testid=setup-prompt]")
-const copyButton = (page: HTMLElement) =>
-  [...page.querySelectorAll("button")].find((button) => button.textContent === "Copy setup prompt")
+const button = (page: HTMLElement, text: string) =>
+  [...page.querySelectorAll("button")].find((button) => button.textContent === text)
+const copyButton = (page: HTMLElement) => button(page, "Copy setup prompt")
+const revokeButton = (page: HTMLElement) => button(page, "Revoke")
 
 describe("Setup prompt", () => {
-  it("shows when the live Guide link expires", async () => {
+  it("shows when the live Guide link expires, and offers to revoke it", async () => {
     answer({ live: { url: URL_, expiresAt: hoursFromNow(17.5) } })
     const page = await renderRouted(() => <SetupPrompt project={project("owner")} />)
     expect(section(page)?.textContent).toContain("Guide link live, expires in 17h")
     expect(copyButton(page)).toBeDefined()
+    expect(revokeButton(page)).toBeDefined()
+  })
+
+  it("revoking the live link says it's down, and copying is still offered", async () => {
+    answer({ live: { url: URL_, expiresAt: hoursFromNow(17) } })
+    const page = await renderRouted(() => <SetupPrompt project={project("owner")} />)
+    revokeButton(page)!.click()
+    await settle()
+    expect(requests).toContain(`DELETE /api/projects/${projectId}/guide-link`)
+    expect(section(page)?.textContent).toContain("The guide link was revoked just now. Agents can't read it.")
+    expect(section(page)?.textContent).not.toContain("Guide link live")
+    expect(revokeButton(page)).toBeUndefined()
+    expect(copyButton(page)).toBeDefined()
+  })
+
+  it("says when the link expired and that agents can't read it, with no Revoke", async () => {
+    answer({ live: null, lastExpiredAt: hoursFromNow(-3.2), lastRevokedAt: null })
+    const page = await renderRouted(() => <SetupPrompt project={project("owner")} />)
+    expect(section(page)?.textContent).toContain("The guide link expired 3 hours ago. Agents can't read it.")
+    expect(revokeButton(page)).toBeUndefined()
+    expect(copyButton(page)).toBeDefined()
+  })
+
+  it("says when the link was revoked", async () => {
+    answer({ live: null, lastExpiredAt: null, lastRevokedAt: hoursFromNow(-0.5) })
+    const page = await renderRouted(() => <SetupPrompt project={project("owner")} />)
+    expect(section(page)?.textContent).toContain("The guide link was revoked 30 minutes ago. Agents can't read it.")
   })
 
   it("copies a prompt with the Guide link and its expiry in local time, then shows the link as live", async () => {
@@ -59,6 +92,8 @@ describe("Setup prompt", () => {
     answer({ live: null, lastExpiredAt: null, lastRevokedAt: null }, created)
     const page = await renderRouted(() => <SetupPrompt project={project("owner")} />)
     expect(section(page)?.textContent).not.toContain("Guide link live")
+    // A Project that never had a link has nothing to say about one being down.
+    expect(section(page)?.textContent).not.toContain("Agents can't read it")
 
     copyButton(page)!.click()
     await settle()
@@ -89,6 +124,7 @@ describe("Setup prompt", () => {
     const page = await renderRouted(() => <SetupPrompt project={project("viewer")} />)
     expect(section(page)).toBeNull()
     expect(page.textContent).not.toContain(URL_)
+    expect(revokeButton(page)).toBeUndefined()
     expect(requests).toEqual([])
   })
 })

@@ -70,3 +70,14 @@ export const formatTimeLeft = (ms: number) => {
   const minutes = Math.max(1, Math.floor(ms / 60_000))
   return minutes >= 60 ? `${Math.floor(minutes / 60)}h` : `${minutes}m`
 }
+
+/** How long ago a moment was, roughly: `3 hours ago`, `1 day ago`, or `just now` under a minute. */
+export const formatTimeAgo = (ms: number) => {
+  const minutes = Math.floor(ms / 60_000)
+  const [count, unit] = minutes >= 1440
+    ? [Math.floor(minutes / 1440), "day"]
+    : minutes >= 60
+    ? [Math.floor(minutes / 60), "hour"]
+    : [minutes, "minute"]
+  return count < 1 ? "just now" : `${count} ${unit}${count === 1 ? "" : "s"} ago`
+}

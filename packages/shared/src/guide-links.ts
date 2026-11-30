@@ -46,6 +46,11 @@ export class GuideLinksGroup extends HttpApiGroup.make("guideLinks")
       params,
       success: GuideLink,
       error: [ProjectNotFound, ProjectOwnerRequired]
+    }),
+    /** Kills the live link right away, for example after the setup prompt was pasted somewhere public. Does nothing when none is live. */
+    HttpApiEndpoint.delete("revoke", "/:projectId/guide-link", {
+      params,
+      error: [ProjectNotFound, ProjectOwnerRequired]
     })
   )
   .middleware(MemberAuth)

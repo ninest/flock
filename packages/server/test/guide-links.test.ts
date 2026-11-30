@@ -77,14 +77,18 @@ layer(Harness.layer({ publicUrl: BASE }))("Guide links", (it) => {
       yield* owner.browser.client.projects.addMember({ params, payload: { email: "victor@example.com", role: "viewer" } })
       yield* owner.browser.client.guideLinks.getOrCreate({ params })
 
+      const asViewer = viewer.browser.client.guideLinks
+      const asStranger = stranger.browser.client.guideLinks
       assert.deepStrictEqual(
-        yield* tags([viewer.browser.client.guideLinks.state({ params }), viewer.browser.client.guideLinks.getOrCreate({ params })]),
-        ["ProjectOwnerRequired", "ProjectOwnerRequired"]
+        yield* tags([asViewer.state({ params }), asViewer.getOrCreate({ params }), asViewer.revoke({ params })]),
+        ["ProjectOwnerRequired", "ProjectOwnerRequired", "ProjectOwnerRequired"]
       )
       assert.deepStrictEqual(
-        yield* tags([stranger.browser.client.guideLinks.state({ params }), stranger.browser.client.guideLinks.getOrCreate({ params })]),
-        ["ProjectNotFound", "ProjectNotFound"]
+        yield* tags([asStranger.state({ params }), asStranger.getOrCreate({ params }), asStranger.revoke({ params })]),
+        ["ProjectNotFound", "ProjectNotFound", "ProjectNotFound"]
       )
+      // The viewer's revoke didn't touch the live link.
+      assert.isNotNull((yield* owner.browser.client.guideLinks.state({ params })).live)
       const anonymous = yield* Effect.promise(() => h.fetch(`/api/projects/${project.id}/guide-link`, { method: "POST" }))
       assert.strictEqual(anonymous.status, 401)
     }))
@@ -149,6 +153,54 @@ layer(Harness.layer({ publicUrl: BASE }))("Guide links", (it) => {
       assert.strictEqual(DateTime.formatIso(fresh.expiresAt), "2026-05-03T09:00:00.000Z")
       assert.strictEqual((yield* fetchGuide(h, fresh.url)).response.status, 200)
       assert.strictEqual((yield* fetchGuide(h, link.url)).response.status, 410)
+    }))
+
+  it.effect("revoking kills the live link right away, the state reports when, and copying afterwards makes a new link", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00Z"))
+      const project = yield* h.createProject({ name: "Leaky" })
+      const params = { projectId: project.id }
+      const link = yield* h.client.guideLinks.getOrCreate({ params })
+      assert.strictEqual((yield* fetchGuide(h, link.url)).response.status, 200)
+
+      yield* TestClock.setTime(Date.parse("2026-07-01T10:30:00Z"))
+      yield* h.client.guideLinks.revoke({ params })
+      const revoked = yield* fetchGuide(h, link.url)
+      assert.strictEqual(revoked.response.status, 410)
+      assert.notInclude(revoked.body, "Leaky")
+      const unknown = yield* fetchGuide(h, `${BASE}/docs/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`)
+      assert.strictEqual(revoked.body, unknown.body)
+      const state = yield* h.client.guideLinks.state({ params })
+      assert.deepStrictEqual(state, {
+        live: null,
+        lastExpiredAt: null,
+        lastRevokedAt: DateTime.makeUnsafe("2026-07-01T10:30:00Z")
+      })
+
+      const fresh = yield* h.client.guideLinks.getOrCreate({ params })
+      assert.notStrictEqual(fresh.url, link.url)
+      assert.strictEqual((yield* fetchGuide(h, fresh.url)).response.status, 200)
+      assert.strictEqual((yield* fetchGuide(h, link.url)).response.status, 410)
+    }))
+
+  it.effect("revoking with no live link does nothing: a never-linked Project stays so, and an expired link stays expired", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      yield* TestClock.setTime(Date.parse("2026-08-01T09:00:00Z"))
+      const project = yield* h.createProject({})
+      const params = { projectId: project.id }
+      yield* h.client.guideLinks.revoke({ params })
+      assert.deepStrictEqual(yield* h.client.guideLinks.state({ params }), { live: null, lastExpiredAt: null, lastRevokedAt: null })
+
+      const link = yield* h.client.guideLinks.getOrCreate({ params })
+      yield* TestClock.adjust("25 hours")
+      yield* h.client.guideLinks.revoke({ params })
+      assert.deepStrictEqual(yield* h.client.guideLinks.state({ params }), {
+        live: null,
+        lastExpiredAt: link.expiresAt,
+        lastRevokedAt: null
+      })
     }))
 
   it.effect("a Project that never had a link says so", () =>

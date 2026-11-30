@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { barWidth, formatClock, formatDuration, formatFrom, formatPercent, formatShare, formatTimeLeft } from "./format.ts"
+import { barWidth, formatClock, formatDuration, formatFrom, formatPercent, formatShare, formatTimeAgo, formatTimeLeft } from "./format.ts"
 
 describe("formatDuration", () => {
   it("shows seconds under a minute", () => expect(formatDuration(42.4)).toBe("42s"))
@@ -51,5 +51,18 @@ describe("formatTimeLeft", () => {
     expect(formatTimeLeft(60 * 60_000)).toBe("1h")
     expect(formatTimeLeft(59.5 * 60_000)).toBe("59m")
     expect(formatTimeLeft(10_000)).toBe("1m")
+  })
+})
+
+describe("formatTimeAgo", () => {
+  it("rounds down to whole days, hours or minutes, and says just now under a minute", () => {
+    expect(formatTimeAgo(3.9 * 3_600_000)).toBe("3 hours ago")
+    expect(formatTimeAgo(60 * 60_000)).toBe("1 hour ago")
+    expect(formatTimeAgo(59.5 * 60_000)).toBe("59 minutes ago")
+    expect(formatTimeAgo(60_000)).toBe("1 minute ago")
+    expect(formatTimeAgo(30_000)).toBe("just now")
+    expect(formatTimeAgo(-5_000)).toBe("just now")
+    expect(formatTimeAgo(24 * 3_600_000)).toBe("1 day ago")
+    expect(formatTimeAgo(50 * 3_600_000)).toBe("2 days ago")
   })
 })

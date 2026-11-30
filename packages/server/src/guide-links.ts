@@ -42,6 +42,8 @@ export class GuideLinks extends Context.Service<GuideLinks, {
   readonly state: (member: MemberId, project: ProjectId, baseUrl: string) => Effect.Effect<GuideLinkState, ProjectNotFound | ProjectOwnerRequired>
   /** The live link, or a new one if none is live. Owners only. */
   readonly getOrCreate: (member: MemberId, project: ProjectId, baseUrl: string) => Effect.Effect<GuideLink, ProjectNotFound | ProjectOwnerRequired>
+  /** Revokes the live link at the clock's now; does nothing when none is live. Owners only. */
+  readonly revoke: (member: MemberId, project: ProjectId) => Effect.Effect<void, ProjectNotFound | ProjectOwnerRequired>
   /** The Project a live link's token is for, read fresh from the database; none if the token is unknown, expired or revoked. */
   readonly guide: (token: string) => Effect.Effect<Option.Option<GuideProject>>
 }>()("flock/GuideLinks") {
@@ -106,6 +108,15 @@ export class GuideLinks extends Context.Service<GuideLinks, {
               return created
             })).pipe(Effect.orDie)
             return toLink(baseUrl, row)
+          }),
+
+        revoke: (member, project) =>
+          Effect.gen(function*() {
+            yield* projects.ownProject(member, project)
+            const now = DateTime.toDateUtc(yield* DateTime.now)
+            yield* sql`
+              UPDATE guide_link SET revoked_at = ${now}
+              WHERE project_id = ${project} AND revoked_at IS NULL AND expires_at > ${now}`.pipe(Effect.orDie)
           }),
 
         guide: (token) =>

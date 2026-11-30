@@ -147,6 +147,7 @@ const GuideLinksHandlers = (trusted: TrustedProxies) =>
         CurrentMember.use(({ id }) => guideLinks.state(id, params.projectId, baseUrl(request, publicUrl, trusted))))
       .handle("getOrCreate", ({ params, request }) =>
         CurrentMember.use(({ id }) => guideLinks.getOrCreate(id, params.projectId, baseUrl(request, publicUrl, trusted))))
+      .handle("revoke", ({ params }) => CurrentMember.use(({ id }) => guideLinks.revoke(id, params.projectId)))
   }))
 
 const SignInHandlers = HttpApiBuilder.group(FlockApi, "signIn", Effect.fn(function*(handlers) {
