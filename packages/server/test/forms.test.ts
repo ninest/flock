@@ -4,11 +4,9 @@ import { assert, layer } from "@effect/vitest"
 import type { NewFormField, Project } from "@flock/shared"
 import { DateTime, Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { Harness, pageview } from "./harness.ts"
+import { Harness, pageview, post, SITE, submit } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
-
-const SITE = "https://example.com"
 
 /** Seeds a Member and returns their browser, signed in. */
 const signedIn = (email: string) =>
@@ -39,57 +37,6 @@ const projectWithForm = (options: { readonly environments?: ReadonlyArray<string
       payload: { name: "subscribers", label: "Subscribers", fields: options.fields ?? subscriberFields }
     })
     return project
-  })
-
-interface SubmitOptions {
-  readonly origin?: string | null
-  readonly ip?: string
-  readonly userAgent?: string
-  readonly form?: string
-}
-
-/** POSTs a Submission like the browser script: JSON as text/plain, with an Origin header (`SITE` unless given). */
-const submit = (key: string, body: unknown, options: SubmitOptions = {}) =>
-  Effect.gen(function*() {
-    const h = yield* Harness
-    const headers = new Headers({ "content-type": "text/plain" })
-    const origin = options.origin === undefined ? SITE : options.origin
-    if (origin !== null) headers.set("origin", origin)
-    if (options.ip !== undefined) headers.set("x-forwarded-for", options.ip)
-    if (options.userAgent !== undefined) headers.set("user-agent", options.userAgent)
-    const response = yield* Effect.promise(() =>
-      h.fetch(`/api/forms/${key}/${options.form ?? "subscribers"}/submissions`, {
-        method: "POST",
-        headers,
-        body: typeof body === "string" ? body : JSON.stringify(body)
-      })
-    )
-    const json = yield* Effect.promise(() => response.json() as Promise<Record<string, unknown>>)
-    return { status: response.status, body: json }
-  })
-
-interface PostOptions extends SubmitOptions {
-  readonly referer?: string | null
-}
-
-/** POSTs a plain HTML `<form>`: form-encoded, with an Origin and a Referer (a page on `SITE` unless given). */
-const post = (key: string, fields: Record<string, string>, options: PostOptions = {}) =>
-  Effect.gen(function*() {
-    const h = yield* Harness
-    const headers = new Headers({ "content-type": "application/x-www-form-urlencoded" })
-    const origin = options.origin === undefined ? SITE : options.origin
-    if (origin !== null) headers.set("origin", origin)
-    const referer = options.referer === undefined ? `${SITE}/subscribe` : options.referer
-    if (referer !== null) headers.set("referer", referer)
-    const response = yield* Effect.promise(() =>
-      h.fetch(`/api/forms/${key}/${options.form ?? "subscribers"}/submissions`, {
-        method: "POST",
-        headers,
-        body: new URLSearchParams(fields).toString(),
-        redirect: "manual"
-      })
-    )
-    return { status: response.status, location: response.headers.get("location") }
   })
 
 const listSubmissions = (project: Project, environment = 0) =>

@@ -4,11 +4,9 @@ import { assert, layer } from "@effect/vitest"
 import { HONEYPOT_FIELD, type Project } from "@flock/shared"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { Harness } from "./harness.ts"
+import { Harness, post, SITE, submit } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
-
-const SITE = "https://example.com"
 
 /** A Project with `production` and `dev`, both allowing `SITE`, with a `subscribers` Form. */
 const projectWithForm = Effect.gen(function*() {
@@ -23,43 +21,6 @@ const projectWithForm = Effect.gen(function*() {
   })
   return project
 })
-
-interface SubmitOptions {
-  readonly ip?: string
-  readonly userAgent?: string
-}
-
-/** POSTs a Submission like the browser script: JSON as text/plain, from `SITE`. */
-const submit = (key: string, body: unknown, options: SubmitOptions = {}) =>
-  Effect.gen(function*() {
-    const h = yield* Harness
-    const headers = new Headers({ "content-type": "text/plain", origin: SITE })
-    if (options.ip !== undefined) headers.set("x-forwarded-for", options.ip)
-    if (options.userAgent !== undefined) headers.set("user-agent", options.userAgent)
-    const response = yield* Effect.promise(() =>
-      h.fetch(`/api/forms/${key}/subscribers/submissions`, { method: "POST", headers, body: JSON.stringify(body) })
-    )
-    const json = yield* Effect.promise(() => response.json() as Promise<Record<string, unknown>>)
-    return { status: response.status, body: json }
-  })
-
-/** POSTs a plain HTML <form> from `SITE`'s /subscribe page: form-encoded, redirect not followed. */
-const post = (key: string, fields: Record<string, string>, options: SubmitOptions = {}) =>
-  Effect.gen(function*() {
-    const h = yield* Harness
-    const headers = new Headers({ "content-type": "application/x-www-form-urlencoded", origin: SITE, referer: `${SITE}/subscribe` })
-    if (options.ip !== undefined) headers.set("x-forwarded-for", options.ip)
-    if (options.userAgent !== undefined) headers.set("user-agent", options.userAgent)
-    const response = yield* Effect.promise(() =>
-      h.fetch(`/api/forms/${key}/subscribers/submissions`, {
-        method: "POST",
-        headers,
-        body: new URLSearchParams(fields).toString(),
-        redirect: "manual"
-      })
-    )
-    return { status: response.status, location: response.headers.get("location") }
-  })
 
 const kept = (project: Project, environment = 0) =>
   Effect.gen(function*() {

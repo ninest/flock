@@ -4,11 +4,9 @@ import { assert, layer } from "@effect/vitest"
 import type { NewFormField, Project } from "@flock/shared"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { Harness } from "./harness.ts"
+import { Harness, submit, submitted } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
-
-const SITE = "https://example.com"
 
 const subscriberFields: ReadonlyArray<NewFormField> = [
   { name: "email", type: "email", required: true },
@@ -43,24 +41,8 @@ const projectWithForm = (
     return project
   })
 
-/** POSTs a Submission like the browser script, from `SITE`. */
-const submit = (key: string, values: Record<string, unknown>, form = "subscribers") =>
-  Effect.gen(function*() {
-    const h = yield* Harness
-    const response = yield* Effect.promise(() =>
-      h.fetch(`/api/forms/${key}/${form}/submissions`, {
-        method: "POST",
-        headers: { "content-type": "text/plain", origin: SITE },
-        body: JSON.stringify({ values })
-      })
-    )
-    const body = yield* Effect.promise(() => response.json() as Promise<Record<string, unknown>>)
-    return { status: response.status, body }
-  })
-
 /** Submits and asserts it was kept. */
-const accepted = (key: string, values: Record<string, unknown>) =>
-  submit(key, values).pipe(Effect.map((response) => assert.strictEqual(response.status, 200, JSON.stringify(response.body))))
+const accepted = (key: string, values: Record<string, unknown>) => submitted(key, values)
 
 /** The public read API's values, asserting it answered 200. */
 const publicValues = (key: string, query = "") =>
@@ -98,7 +80,7 @@ layer(Harness.layer())("Changing Forms", (it) => {
       })
       assert.deepStrictEqual(form.fields.map((f) => [f.name, f.required]), [["email", true], ["reason", false], ["source", true]])
 
-      const missing = yield* submit(key, { email: "bob@example.com" })
+      const missing = yield* submit(key, { values: { email: "bob@example.com" } })
       assert.deepStrictEqual([missing.status, missing.body.code, missing.body.field], [400, "required", "source"])
       yield* accepted(key, { email: "bob@example.com", source: "hn" })
       assert.deepStrictEqual(yield* memberValues(project), [{ email: "bob@example.com", source: "hn" }, { email: "ada@example.com" }])
@@ -119,7 +101,7 @@ layer(Harness.layer())("Changing Forms", (it) => {
       const form = yield* h.client.forms.removeField({ params: { projectId: project.id, formName: "subscribers", fieldName: "post_id" } })
       assert.deepStrictEqual(form.fields.map((f) => [f.name, f.removed]), [["name", false], ["post_id", true], ["message", false]])
 
-      const refused = yield* submit(key, { name: "Bob", post_id: "p2" })
+      const refused = yield* submit(key, { values: { name: "Bob", post_id: "p2" } })
       assert.deepStrictEqual([refused.status, refused.body.code, refused.body.field], [400, "unknown_field", "post_id"])
       yield* accepted(key, { name: "Bob" })
 
@@ -149,7 +131,7 @@ layer(Harness.layer())("Changing Forms", (it) => {
       const form = yield* h.client.forms.updateField({ params: field("reason"), payload: { required: true } })
       assert.deepStrictEqual(form.fields.map((f) => [f.name, f.required, f.private]), [["email", false, true], ["reason", true, false]])
 
-      const missing = yield* submit(key, { email: "bob@example.com" })
+      const missing = yield* submit(key, { values: { email: "bob@example.com" } })
       assert.deepStrictEqual([missing.status, missing.body.code, missing.body.field], [400, "required", "reason"])
       yield* at("2026-03-01T10:05:00Z")
       yield* accepted(key, { reason: "curious" })

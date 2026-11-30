@@ -4,11 +4,9 @@ import { assert, layer } from "@effect/vitest"
 import type { EnvironmentId, NewForm, Project } from "@flock/shared"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { Harness } from "./harness.ts"
+import { Harness, submitted } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
-
-const SITE = "https://example.com"
 
 /** A Project with a `dev` Environment, both allowing `SITE`, and a private `subscribers` Form. */
 const projectWithSubscribers = (form: Partial<NewForm> = {}) =>
@@ -28,29 +26,6 @@ const projectWithSubscribers = (form: Partial<NewForm> = {}) =>
       }
     })
     return project
-  })
-
-let ipCounter = 0
-
-/** POSTs a Submission like the browser script, from `SITE` and a fresh IP. */
-const submit = (
-  key: string,
-  values: Record<string, unknown>,
-  options: { readonly form?: string; readonly page?: string; readonly ip?: string } = {}
-) =>
-  Effect.gen(function*() {
-    const h = yield* Harness
-    ipCounter += 1
-    const response = yield* Effect.promise(() =>
-      h.fetch(`/api/forms/${key}/${options.form ?? "subscribers"}/submissions`, {
-        method: "POST",
-        headers: { "content-type": "text/plain", origin: SITE, "x-forwarded-for": options.ip ?? `203.0.113.${ipCounter % 250}` },
-        body: JSON.stringify({ values, ...(options.page === undefined ? {} : { pageUrl: options.page }) })
-      })
-    )
-    const body = yield* Effect.promise(() => response.text())
-    assert.strictEqual(response.status, 200, body)
-    return (JSON.parse(body) as { id: string }).id
   })
 
 /** The emails of the Submissions a search finds, newest first. */
@@ -82,12 +57,12 @@ layer(Harness.layer({ geoIp: { "192.0.2.7": "DE" } }))("Submission search and ex
       const production = env(project, "production")
       const dev = env(project, "dev")
       yield* at("2026-05-01T10:00:00Z")
-      yield* submit(production.key, { email: "ada@example.com", reason: "Loved the Rust post" })
+      yield* submitted(production.key, { email: "ada@example.com", reason: "Loved the Rust post" })
       yield* at("2026-05-01T10:01:00Z")
-      yield* submit(production.key, { email: "bob@example.org", reason: "rust and go" })
+      yield* submitted(production.key, { email: "bob@example.org", reason: "rust and go" })
       yield* at("2026-05-01T10:02:00Z")
-      yield* submit(production.key, { email: "cy@example.org", reason: "Hacker News" })
-      yield* submit(dev.key, { email: "rusty@example.org", reason: "testing" })
+      yield* submitted(production.key, { email: "cy@example.org", reason: "Hacker News" })
+      yield* submitted(dev.key, { email: "rusty@example.org", reason: "testing" })
 
       // Any field, case-insensitive, part of a value.
       assert.deepStrictEqual(yield* search(production.id, "RUST"), ["bob@example.org", "ada@example.com"])
@@ -105,9 +80,9 @@ layer(Harness.layer({ geoIp: { "192.0.2.7": "DE" } }))("Submission search and ex
       const project = yield* projectWithSubscribers({ visibility: "public" })
       const production = env(project, "production")
       yield* at("2026-05-01T10:00:00Z")
-      const ada = yield* submit(production.key, { email: "ada@example.com", reason: "from the newsletter" })
+      const ada = yield* submitted(production.key, { email: "ada@example.com", reason: "from the newsletter" })
       yield* at("2026-05-01T10:01:00Z")
-      yield* submit(production.key, { email: "bob@example.com", reason: "newsletter too" })
+      yield* submitted(production.key, { email: "bob@example.com", reason: "newsletter too" })
       yield* h.client.forms.removeField({ params: { projectId: project.id, formName: "subscribers", fieldName: "reason" } })
       yield* h.client.forms.moderate({
         params: { environmentId: production.id, formName: "subscribers" },
@@ -136,17 +111,17 @@ layer(Harness.layer({ geoIp: { "192.0.2.7": "DE" } }))("Submission search and ex
       const production = env(project, "production")
       const params = { projectId: project.id, formName: "subscribers" }
       yield* at("2026-05-01T10:00:00Z")
-      yield* submit(production.key, { email: "ada@example.com", reason: "Said \"hi\", twice\nthen left", consent: true, prefs: { weekly: true } }, {
+      yield* submitted(production.key, { email: "ada@example.com", reason: "Said \"hi\", twice\nthen left", consent: true, prefs: { weekly: true } }, {
         page: "https://example.com/blog",
         ip: "192.0.2.7"
       })
       yield* at("2026-05-01T10:01:00Z")
-      yield* submit(production.key, { email: "bob@example.com", reason: "=HYPERLINK(\"http://evil\")" })
+      yield* submitted(production.key, { email: "bob@example.com", reason: "=HYPERLINK(\"http://evil\")" })
       yield* h.client.forms.removeField({ params: { ...params, fieldName: "reason" } })
       yield* h.client.forms.addField({ params, payload: { name: "source", type: "text" } })
       yield* at("2026-05-01T10:02:00Z")
-      yield* submit(production.key, { email: "cy@example.com", source: "hn" })
-      yield* submit(env(project, "dev").key, { email: "dev@example.com" })
+      yield* submitted(production.key, { email: "cy@example.com", source: "hn" })
+      yield* submitted(env(project, "dev").key, { email: "dev@example.com" })
 
       const csv = yield* exportCsv(production.id)
       assert.match(csv.contentType ?? "", /^text\/csv/)
@@ -169,9 +144,9 @@ layer(Harness.layer({ geoIp: { "192.0.2.7": "DE" } }))("Submission search and ex
       const project = yield* projectWithSubscribers({ visibility: "public" })
       const production = env(project, "production")
       yield* at("2026-05-01T10:00:00Z")
-      const ada = yield* submit(production.key, { email: "ada@example.com" })
+      const ada = yield* submitted(production.key, { email: "ada@example.com" })
       yield* at("2026-05-01T10:01:00Z")
-      yield* submit(production.key, { email: "bob@example.com" })
+      yield* submitted(production.key, { email: "bob@example.com" })
       yield* h.client.forms.moderate({
         params: { environmentId: production.id, formName: "subscribers" },
         payload: { action: "hide", ids: [ada] }
@@ -194,7 +169,7 @@ layer(Harness.layer({ geoIp: { "192.0.2.7": "DE" } }))("Submission search and ex
       const project = yield* projectWithSubscribers()
       const production = env(project, "production")
       yield* at("2026-05-01T10:00:00Z")
-      yield* submit(production.key, { email: "ada@example.com" })
+      yield* submitted(production.key, { email: "ada@example.com" })
       yield* h.seedMember({ email: "vera@example.com", password: "vera-password" })
       const viewer = yield* h.browser()
       yield* viewer.signIn({ email: "vera@example.com", password: "vera-password" })

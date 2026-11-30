@@ -5,11 +5,9 @@ import { assert, layer } from "@effect/vitest"
 import type { EnvironmentId, NewForm, Project } from "@flock/shared"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { Harness } from "./harness.ts"
+import { Harness, SITE, submitted } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
-
-const SITE = "https://example.com"
 
 /** A Project whose Environments allow `SITE`, with a public `comments` Form. */
 const projectWithComments = (form: Partial<NewForm> = {}) =>
@@ -32,25 +30,6 @@ const projectWithComments = (form: Partial<NewForm> = {}) =>
     return project
   })
 
-let ipCounter = 0
-
-/** POSTs a Submission like the browser script, from `SITE` and a fresh IP. Returns its id. */
-const submit = (key: string, values: Record<string, unknown>, form = "comments") =>
-  Effect.gen(function*() {
-    const h = yield* Harness
-    ipCounter += 1
-    const response = yield* Effect.promise(() =>
-      h.fetch(`/api/forms/${key}/${form}/submissions`, {
-        method: "POST",
-        headers: { "content-type": "text/plain", origin: SITE, "x-forwarded-for": `198.51.100.${ipCounter % 250}` },
-        body: JSON.stringify({ values })
-      })
-    )
-    const body = yield* Effect.promise(() => response.json() as Promise<{ id: string }>)
-    assert.strictEqual(response.status, 200, JSON.stringify(body))
-    return body.id
-  })
-
 /** The messages the public read API shows, newest first. */
 const published = (key: string, form = "comments") =>
   Effect.gen(function*() {
@@ -69,6 +48,9 @@ const statuses = (environmentId: EnvironmentId, form = "comments") =>
     return list.submissions.map((submission) => [submission.values["message"], submission.status])
   })
 
+/** Submits to the `comments` Form (or `form`) and returns the id. */
+const send = (key: string, values: Record<string, unknown>, form = "comments") => submitted(key, values, { form })
+
 const production = (project: Project) => project.environments.find((environment) => environment.name === "production")!
 
 layer(Harness.layer())("Moderation", (it) => {
@@ -81,9 +63,9 @@ layer(Harness.layer())("Moderation", (it) => {
       assert.strictEqual(form.moderation, "hold")
 
       yield* at("2026-03-01T10:00:00Z")
-      const first = yield* submit(key, { message: "First!" })
+      const first = yield* send(key, { message: "First!" })
       yield* at("2026-03-01T10:01:00Z")
-      yield* submit(key, { message: "Buy pills" })
+      yield* send(key, { message: "Buy pills" })
 
       assert.deepStrictEqual(yield* published(key), [])
       assert.deepStrictEqual(yield* statuses(environmentId), [["Buy pills", "held"], ["First!", "held"]])
@@ -103,13 +85,13 @@ layer(Harness.layer())("Moderation", (it) => {
       const project = yield* projectWithComments({ moderation: "show" })
       const { id: environmentId, key } = production(project)
       yield* at("2026-03-01T10:00:00Z")
-      yield* submit(key, { message: "Hello", email: "ada@example.com" })
+      yield* send(key, { message: "Hello", email: "ada@example.com" })
       assert.deepStrictEqual(yield* published(key), ["Hello"])
 
       const changed = yield* h.client.forms.update({ params: { projectId: project.id, formName: "comments" }, payload: { moderation: "hold" } })
       assert.strictEqual(changed.moderation, "hold")
       yield* at("2026-03-01T10:01:00Z")
-      yield* submit(key, { message: "Later" })
+      yield* send(key, { message: "Later" })
       assert.deepStrictEqual(yield* published(key), ["Hello"])
       assert.deepStrictEqual(yield* statuses(environmentId), [["Later", "held"], ["Hello", "visible"]])
     }))
@@ -123,7 +105,7 @@ layer(Harness.layer())("Moderation", (it) => {
       // Twelve Submissions: more than one IP may send in a minute, so each comes from its own.
       for (let n = 1; n <= 12; n++) {
         yield* at(`2026-03-01T10:${String(n).padStart(2, "0")}:00Z`)
-        ids.push(yield* submit(key, { message: `m${n}` }))
+        ids.push(yield* send(key, { message: `m${n}` }))
       }
       const moderate = (action: "approve" | "hide" | "unhide" | "delete", chosen: ReadonlyArray<string>) =>
         h.client.forms.moderate({ params: { environmentId, formName: "comments" }, payload: { action, ids: chosen } })
@@ -160,9 +142,9 @@ layer(Harness.layer())("Moderation", (it) => {
       })
       const prod = production(project)
       const dev = project.environments.find((environment) => environment.name === "dev")!
-      const comment = yield* submit(prod.key, { message: "Comment" })
-      const signature = yield* submit(prod.key, { message: "Signed" }, "guestbook")
-      const devComment = yield* submit(dev.key, { message: "Dev comment" })
+      const comment = yield* send(prod.key, { message: "Comment" })
+      const signature = yield* send(prod.key, { message: "Signed" }, "guestbook")
+      const devComment = yield* send(dev.key, { message: "Dev comment" })
 
       const approved = yield* h.client.forms.moderate({
         params: { environmentId: prod.id, formName: "comments" },
@@ -188,12 +170,12 @@ layer(Harness.layer())("Moderation", (it) => {
       })
       const prod = production(project)
       const dev = project.environments.find((environment) => environment.name === "dev")!
-      const first = yield* submit(prod.key, { message: "One" })
-      yield* submit(prod.key, { message: "Two" })
-      yield* submit(prod.key, { message: "Three" })
-      yield* submit(prod.key, { message: "Signed" }, "guestbook")
-      yield* submit(prod.key, { message: "Private" }, "feedback")
-      yield* submit(dev.key, { message: "Dev" })
+      const first = yield* send(prod.key, { message: "One" })
+      yield* send(prod.key, { message: "Two" })
+      yield* send(prod.key, { message: "Three" })
+      yield* send(prod.key, { message: "Signed" }, "guestbook")
+      yield* send(prod.key, { message: "Private" }, "feedback")
+      yield* send(dev.key, { message: "Dev" })
 
       assert.deepStrictEqual(yield* h.client.forms.pending({ params: { environmentId: prod.id } }), { comments: 3, guestbook: 0 })
       assert.deepStrictEqual(yield* h.client.forms.pending({ params: { environmentId: dev.id } }), { comments: 1, guestbook: 0 })
@@ -207,7 +189,7 @@ layer(Harness.layer())("Moderation", (it) => {
       const h = yield* Harness
       const project = yield* projectWithComments()
       const { id: environmentId, key } = production(project)
-      const id = yield* submit(key, { message: "Hi" })
+      const id = yield* send(key, { message: "Hi" })
       yield* h.seedMember({ email: "vera@example.com", password: "vera-password" })
       const viewer = yield* h.browser()
       yield* viewer.signIn({ email: "vera@example.com", password: "vera-password" })

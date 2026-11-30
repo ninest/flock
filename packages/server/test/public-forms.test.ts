@@ -4,11 +4,9 @@ import { assert, layer } from "@effect/vitest"
 import type { NewFormField, Project } from "@flock/shared"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { Harness } from "./harness.ts"
+import { Harness, submitted } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
-
-const SITE = "https://example.com"
 
 const guestbookFields: ReadonlyArray<NewFormField> = [
   { name: "name", type: "text", required: true },
@@ -31,22 +29,6 @@ const projectWithPublicForm = (
       payload: { name: "guestbook", label: "Guestbook", visibility: "public", moderation: "show", fields: options.fields ?? guestbookFields }
     })
     return project
-  })
-
-/** POSTs a Submission like the browser script, from `SITE`. Returns its id. */
-const submit = (key: string, values: Record<string, unknown>, form = "guestbook") =>
-  Effect.gen(function*() {
-    const h = yield* Harness
-    const response = yield* Effect.promise(() =>
-      h.fetch(`/api/forms/${key}/${form}/submissions`, {
-        method: "POST",
-        headers: { "content-type": "text/plain", origin: SITE },
-        body: JSON.stringify({ values })
-      })
-    )
-    const body = yield* Effect.promise(() => response.json() as Promise<{ id: string }>)
-    assert.strictEqual(response.status, 200, JSON.stringify(body))
-    return body.id
   })
 
 /** GETs the public read API from another site, with no cookies. `query` is the raw query string. */
@@ -74,6 +56,9 @@ const readPage = (key: string, query = "") =>
 
 const publicValues = (key: string, query = "") => readPage(key, query).pipe(Effect.map((page) => page.submissions.map((s) => s.values)))
 
+/** Submits to the `guestbook` Form (or `form`) and returns the id. */
+const send = (key: string, values: Record<string, unknown>, form = "guestbook") => submitted(key, values, { form })
+
 const keyOf =(project: Project, environment = 0) => project.environments[environment]!.key
 
 layer(Harness.layer())("Public Forms", (it) => {
@@ -82,9 +67,9 @@ layer(Harness.layer())("Public Forms", (it) => {
       const project = yield* projectWithPublicForm()
       const key = keyOf(project)
       yield* at("2026-03-01T10:00:00Z")
-      const first = yield* submit(key, { name: "Ada", email: "ada@example.com", message: "Hello!" })
+      const first = yield* send(key, { name: "Ada", email: "ada@example.com", message: "Hello!" })
       yield* at("2026-03-01T10:05:00Z")
-      const second = yield* submit(key, { name: "Bob", email: "bob@example.com" })
+      const second = yield* send(key, { name: "Bob", email: "bob@example.com" })
 
       const response = yield* read(key)
       assert.strictEqual(response.status, 200)
@@ -107,7 +92,7 @@ layer(Harness.layer())("Public Forms", (it) => {
         params: { projectId: project.id },
         payload: { name: "feedback", label: "Feedback", fields: [{ name: "message", type: "long_text" }] }
       })
-      yield* submit(key, { message: "Secret" }, "feedback")
+      yield* send(key, { message: "Secret" }, "feedback")
 
       const privateForm = yield* read(key, "", "feedback")
       const missingForm = yield* read(key, "", "nope")
@@ -125,7 +110,7 @@ layer(Harness.layer())("Public Forms", (it) => {
       const project = yield* projectWithPublicForm()
       const key = keyOf(project)
       const projectId = project.id
-      yield* submit(key, { name: "Ada", email: "ada@example.com" })
+      yield* send(key, { name: "Ada", email: "ada@example.com" })
 
       const made = yield* h.client.forms.update({ params: { projectId, formName: "guestbook" }, payload: { visibility: "private" } })
       assert.strictEqual(made.visibility, "private")
@@ -193,11 +178,11 @@ layer(Harness.layer())("Public Forms", (it) => {
       })
       const key = keyOf(project)
       yield* at("2026-03-01T10:00:00Z")
-      yield* submit(key, { post_id: "abc", rating: 5, pinned: true, author_email: "ada@example.com" })
+      yield* send(key, { post_id: "abc", rating: 5, pinned: true, author_email: "ada@example.com" })
       yield* at("2026-03-01T10:01:00Z")
-      yield* submit(key, { post_id: "xyz", rating: 3 })
+      yield* send(key, { post_id: "xyz", rating: 3 })
       yield* at("2026-03-01T10:02:00Z")
-      yield* submit(key, { post_id: "abc", rating: 3, meta: { a: 1 } })
+      yield* send(key, { post_id: "abc", rating: 3, meta: { a: 1 } })
 
       assert.deepStrictEqual(yield* publicValues(key, "post_id=abc"), [
         { post_id: "abc", rating: 3, meta: { a: 1 } },
@@ -243,7 +228,7 @@ layer(Harness.layer())("Public Forms", (it) => {
       const times = ["10:00", "10:01", "10:01", "10:02", "10:03", "10:03", "10:04"]
       for (const [i, time] of times.entries()) {
         yield* at(`2026-03-01T${time}:00Z`)
-        sent.push(yield* submit(key, { name: `n${i}` }))
+        sent.push(yield* send(key, { name: `n${i}` }))
       }
 
       const seen: Array<string> = []
@@ -270,8 +255,8 @@ layer(Harness.layer())("Public Forms", (it) => {
   it.effect("only the Environment of the key is read, and an unknown key is refused", () =>
     Effect.gen(function*() {
       const project = yield* projectWithPublicForm({ environments: ["production", "dev"] })
-      yield* submit(keyOf(project, 0), { name: "Live" })
-      yield* submit(keyOf(project, 1), { name: "Test" })
+      yield* send(keyOf(project, 0), { name: "Live" })
+      yield* send(keyOf(project, 1), { name: "Test" })
       assert.deepStrictEqual(yield* publicValues(keyOf(project, 0)), [{ name: "Live" }])
       assert.deepStrictEqual(yield* publicValues(keyOf(project, 1)), [{ name: "Test" }])
       const unknown = yield* read("pk_production_nope")
