@@ -106,6 +106,20 @@ _Avoid_: Username, nickname, label
 Everything one persistent Visitor did in an Environment, over all time: when they were first and last seen, their activity, their Events by name and their Sessions. Not available in cookieless Tracking mode.
 _Avoid_: User profile, person
 
+## Integrating
+
+**Integration guide**:
+The Instance's one document, written mainly for coding agents, on how to add Flock to a site or app: setting it up, sending Events and collecting Submissions. It is the same for every Project and covers only integrating, never running the Instance.
+_Avoid_: Docs (confusable with the API reference), llms.txt
+
+**Project guide**:
+The Integration guide with one Project's details filled in: its Environments and their keys, its Tracking mode, its allowed origins and its Forms. It is read through a Guide link.
+_Avoid_: Setup prompt (that is the short message pointing to it), project docs
+
+**Guide link**:
+A secret, short-lived address for a Project guide, made by a Project owner when they copy the setup prompt. Anyone with it can read the Project guide until it expires a day later; after that, an owner makes a new one.
+_Avoid_: Share link, docs URL, token
+
 ## Reports
 
 **Annotation**:
