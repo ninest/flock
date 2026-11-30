@@ -397,15 +397,7 @@ export class Submissions extends Context.Service<Submissions, {
             SELECT id, "values"::text AS "values", status, page_url, country, received_at, visitor_id, session_id FROM submission
             WHERE form_id = ${form.id} AND environment_id = ${environmentId}
             ORDER BY received_at, id`.pipe(Effect.orDie)
-          // Moderation only means something on a public Form.
-          const withStatus = form.visibility === "public"
-          const header = [
-            ...form.fields.map((field) => field.name),
-            "_received_at",
-            "_page_url",
-            "_country",
-            ...(withStatus ? ["_status"] : [])
-          ]
+          const header = [...form.fields.map((field) => field.name), "_received_at", "_page_url", "_country", "_status"]
           const csv = toCsv(
             header,
             rows.map((row) => {
@@ -415,7 +407,7 @@ export class Submissions extends Context.Service<Submissions, {
                 row.receivedAt.toISOString(),
                 row.pageUrl,
                 row.country,
-                ...(withStatus ? [row.status] : [])
+                row.status
               ]
             })
           )

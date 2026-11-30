@@ -384,8 +384,8 @@ export class FormsGroup extends HttpApiGroup.make("forms")
     }),
     /**
      * Every Submission of a Form in one Environment as CSV, oldest first: a column per field in
-     * declared order (removed fields too), then `_received_at`, `_page_url`, `_country` and, for
-     * a public Form, `_status`. Any Member of the Project may export.
+     * declared order (removed fields too), then `_received_at`, `_page_url`, `_country` and
+     * `_status`. Any Member of the Project may export.
      */
     HttpApiEndpoint.get("export", "/environments/:environmentId/forms/:formName/submissions/export", {
       params: { environmentId: EnvironmentId, formName: Schema.String },

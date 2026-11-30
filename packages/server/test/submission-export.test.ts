@@ -97,7 +97,7 @@ layer(Harness.layer({ geoIp: { "192.0.2.7": "DE" } }))("Submission search and ex
       assert.deepStrictEqual(visible.submissions.map((s) => s.values["email"]), ["ada@example.com"])
     }))
 
-  it.effect("CSV export has a column per field, removed ones too, then time, page URL and country", () =>
+  it.effect("CSV export has a column per field, removed ones too, then time, page URL, country and status, private Forms included", () =>
     Effect.gen(function*() {
       const h = yield* Harness
       const project = yield* projectWithSubscribers({
@@ -129,16 +129,16 @@ layer(Harness.layer({ geoIp: { "192.0.2.7": "DE" } }))("Submission search and ex
       assert.strictEqual(
         csv.body,
         [
-          "email,reason,consent,prefs,source,_received_at,_page_url,_country",
-          `ada@example.com,"Said ""hi"", twice\nthen left",true,"{""weekly"":true}",,2026-05-01T10:00:00.000Z,https://example.com/blog,DE`,
-          `bob@example.com,"'=HYPERLINK(""http://evil"")",,,,2026-05-01T10:01:00.000Z,,`,
-          "cy@example.com,,,,hn,2026-05-01T10:02:00.000Z,,",
+          "email,reason,consent,prefs,source,_received_at,_page_url,_country,_status",
+          `ada@example.com,"Said ""hi"", twice\nthen left",true,"{""weekly"":true}",,2026-05-01T10:00:00.000Z,https://example.com/blog,DE,held`,
+          `bob@example.com,"'=HYPERLINK(""http://evil"")",,,,2026-05-01T10:01:00.000Z,,,held`,
+          "cy@example.com,,,,hn,2026-05-01T10:02:00.000Z,,,held",
           ""
         ].join("\r\n")
       )
     }))
 
-  it.effect("CSV export of a public Form adds each Submission's Moderation status", () =>
+  it.effect("CSV export shows each Submission's current Moderation status", () =>
     Effect.gen(function*() {
       const h = yield* Harness
       const project = yield* projectWithSubscribers({ visibility: "public" })
@@ -178,7 +178,7 @@ layer(Harness.layer({ geoIp: { "192.0.2.7": "DE" } }))("Submission search and ex
       assert.deepStrictEqual(yield* search(production.id, "ada", viewer.client), ["ada@example.com"])
       assert.strictEqual(
         (yield* exportCsv(production.id, viewer)).body,
-        "email,reason,_received_at,_page_url,_country\r\nada@example.com,,2026-05-01T10:00:00.000Z,,\r\n"
+        "email,reason,_received_at,_page_url,_country,_status\r\nada@example.com,,2026-05-01T10:00:00.000Z,,,held\r\n"
       )
     }))
 
