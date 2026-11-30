@@ -1,7 +1,8 @@
 // Guide links (GLOSSARY.md): secret addresses for a Project guide that expire a day after an
 // owner makes one by copying the setup prompt (ADR 0007).
 import { assert, layer } from "@effect/vitest"
-import { Effect } from "effect"
+import { DateTime, Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { Harness } from "./harness.ts"
 
 const BASE = "https://flock.example.com"
@@ -117,5 +118,93 @@ layer(Harness.layer({ publicUrl: BASE }))("Guide links", (it) => {
       assert.notInclude(after, "This Project has no non-production Environment")
       // With no `dev` Environment, local development uses the other non-production one.
       assert.include(after, `local development, previews and staging: \`${staging.key}\``)
+    }))
+
+  it.effect("a link expires 24 hours after it was made, fetching doesn't extend it, and copying afterwards makes a new link", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      yield* TestClock.setTime(Date.parse("2026-05-01T09:00:00Z"))
+      const project = yield* h.createProject({})
+      const params = { projectId: project.id }
+      const link = yield* h.client.guideLinks.getOrCreate({ params })
+      assert.strictEqual(DateTime.formatIso(link.expiresAt), "2026-05-02T09:00:00.000Z")
+
+      yield* TestClock.setTime(Date.parse("2026-05-02T08:59:59Z"))
+      assert.strictEqual((yield* fetchGuide(h, link.url)).response.status, 200)
+      assert.deepStrictEqual(yield* h.client.guideLinks.state({ params }), { live: link })
+
+      yield* TestClock.setTime(Date.parse("2026-05-02T09:00:00Z"))
+      const expired = yield* fetchGuide(h, link.url)
+      assert.strictEqual(expired.response.status, 410)
+      assert.strictEqual(expired.response.headers.get("content-type"), "text/markdown; charset=utf-8")
+      assert.strictEqual(expired.response.headers.get("cache-control"), "no-store")
+      assert.deepStrictEqual(yield* h.client.guideLinks.state({ params }), {
+        live: null,
+        lastExpiredAt: link.expiresAt,
+        lastRevokedAt: null
+      })
+
+      const fresh = yield* h.client.guideLinks.getOrCreate({ params })
+      assert.notStrictEqual(fresh.url, link.url)
+      assert.strictEqual(DateTime.formatIso(fresh.expiresAt), "2026-05-03T09:00:00.000Z")
+      assert.strictEqual((yield* fetchGuide(h, fresh.url)).response.status, 200)
+      assert.strictEqual((yield* fetchGuide(h, link.url)).response.status, 410)
+    }))
+
+  it.effect("a Project that never had a link says so", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* h.createProject({})
+      assert.deepStrictEqual(
+        yield* h.client.guideLinks.state({ params: { projectId: project.id } }),
+        { live: null, lastExpiredAt: null, lastRevokedAt: null }
+      )
+    }))
+
+  it.effect("unknown and expired links get the same 410, which doesn't name the Project and points to the Integration guide", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      yield* TestClock.setTime(Date.parse("2026-06-01T09:00:00Z"))
+      const project = yield* h.createProject({ name: "Secret garden" })
+      const link = yield* h.client.guideLinks.getOrCreate({ params: { projectId: project.id } })
+      yield* TestClock.adjust("24 hours")
+
+      const expired = yield* fetchGuide(h, link.url)
+      const unknown = yield* fetchGuide(h, `${BASE}/docs/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`)
+      assert.strictEqual(unknown.response.status, 410)
+      assert.strictEqual(unknown.body, expired.body)
+      assert.notInclude(expired.body, "Secret garden")
+      assert.match(expired.body, /expired/)
+      assert.match(expired.body, /setup prompt/)
+      assert.include(expired.body, `${BASE}/docs`)
+    }))
+
+  it.effect("the Project guide's curl example, pasted as it is, sends an Event that is accepted", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* h.createProject({})
+      const { url } = yield* h.client.guideLinks.getOrCreate({ params: { projectId: project.id } })
+      const { body } = yield* fetchGuide(h, url)
+      const command = /```sh\n(curl [\s\S]*?)\n```/.exec(body)?.[1]?.replaceAll("\\\n", " ")
+      assert.isDefined(command)
+      const target = /curl -X POST (\S+)/.exec(command!)?.[1]
+      const header = /-H '([^:]+): ([^']+)'/.exec(command!)
+      const data = /-d '([^']+)'/.exec(command!)?.[1]
+      assert.strictEqual(target, `${BASE}/api/ingest`)
+
+      const response = yield* Effect.promise(() =>
+        h.fetch(new URL(target!).pathname, { method: "POST", headers: { [header![1]!]: header![2]! }, body: data! })
+      )
+      assert.strictEqual(response.status, 200)
+      assert.deepStrictEqual(yield* Effect.promise(() => response.json()), { accepted: 1, rejected: [] })
+    }))
+
+  it.effect("deleting the Project kills its link", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* h.createProject({})
+      const link = yield* h.client.guideLinks.getOrCreate({ params: { projectId: project.id } })
+      yield* h.client.projects.delete({ params: { projectId: project.id } })
+      assert.strictEqual((yield* fetchGuide(h, link.url)).response.status, 410)
     }))
 })
