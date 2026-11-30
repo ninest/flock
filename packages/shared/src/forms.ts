@@ -37,6 +37,10 @@ export const MAX_LENGTH: Readonly<Record<"text" | "long_text", { readonly defaul
 /** The most a JSON field's value may take, serialized as UTF-8. */
 export const JSON_FIELD_MAX_BYTES = 8 * 1024
 
+/** Public: anyone may read its visible Submissions through the read API. Private: only Members. */
+export const FormVisibility = Schema.Literals(["public", "private"])
+export type FormVisibility = typeof FormVisibility.Type
+
 export const hasMaxLength = (type: FieldType): type is "text" | "long_text" => type === "text" || type === "long_text"
 
 export const FormField = Schema.Struct({
@@ -45,7 +49,9 @@ export const FormField = Schema.Struct({
   /** A Submission must have a value: non-empty for text types, `true` for a checkbox. */
   required: Schema.Boolean,
   /** The most characters a value may have, for `text` and `long_text`; null for other types. */
-  maxLength: Schema.NullOr(Schema.Number)
+  maxLength: Schema.NullOr(Schema.Number),
+  /** A Private field: on a public Form, only Members ever see its values. */
+  private: Schema.Boolean
 })
 export type FormField = typeof FormField.Type
 
@@ -55,7 +61,9 @@ export const NewFormField = Schema.Struct({
   /** Defaults to false. */
   required: Schema.optional(Schema.Boolean),
   /** Only for `text` (default 200, up to 1,000) and `long_text` (default 5,000, up to 20,000). */
-  maxLength: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
+  maxLength: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** A Private field. Defaults to false. */
+  private: Schema.optional(Schema.Boolean)
 })
 export type NewFormField = typeof NewFormField.Type
 
@@ -64,6 +72,7 @@ export const Form = Schema.Struct({
   /** The URL name: fixed once created. Sites submit to it. */
   name: Schema.String,
   label: Schema.String,
+  visibility: FormVisibility,
   /** In the order they were declared. */
   fields: Schema.Array(FormField),
   createdAt: Schema.DateTimeUtcFromString
@@ -73,9 +82,23 @@ export type Form = typeof Form.Type
 export const NewForm = Schema.Struct({
   name: FormName,
   label: FormLabel,
+  /** Defaults to private. */
+  visibility: Schema.optional(FormVisibility),
   fields: Schema.Array(NewFormField)
 })
 export type NewForm = typeof NewForm.Type
+
+/** What an owner changes on a Form. Its URL name never changes. */
+export const FormChanges = Schema.Struct({
+  visibility: Schema.optional(FormVisibility)
+})
+export type FormChanges = typeof FormChanges.Type
+
+/** What an owner changes on one field. Its name and type never change. */
+export const FieldChanges = Schema.Struct({
+  private: Schema.optional(Schema.Boolean)
+})
+export type FieldChanges = typeof FieldChanges.Type
 
 export class FormNotFound extends Schema.TaggedError<FormNotFound>()(
   "FormNotFound",
@@ -127,6 +150,31 @@ export const SubmissionList = Schema.Struct({
 })
 export type SubmissionList = typeof SubmissionList.Type
 
+/** One Submission as the public read API shows it: no Private fields, no page URL or country. */
+export const PublicSubmission = Schema.Struct({
+  id: SubmissionId,
+  receivedAt: Schema.DateTimeUtcFromString,
+  values: SubmissionValues
+})
+export type PublicSubmission = typeof PublicSubmission.Type
+
+export const PublicSubmissionList = Schema.Struct({
+  submissions: Schema.Array(PublicSubmission),
+  /** Pass as `_cursor` for the next (older) page; null on the last page. */
+  nextCursor: Schema.NullOr(Schema.String)
+})
+export type PublicSubmissionList = typeof PublicSubmissionList.Type
+
+/** The most Submissions one read API page returns, and how many it returns by default. */
+export const PUBLIC_PAGE_SIZE = { default: 20, max: 100 } as const
+
+/** A read API filter on a field the Form has no public, non-JSON field for. */
+export class SubmissionFilterInvalid extends Schema.TaggedError<SubmissionFilterInvalid>()(
+  "SubmissionFilterInvalid",
+  { field: Schema.String, message: Schema.String },
+  { httpApiStatus: 400 }
+) {}
+
 /**
  * What a site sends: the values by field name, the page it was sent from and, from the browser
  * script in persistent Tracking mode, the Visitor ID it sends Events as (`distinct_id`).
@@ -170,6 +218,20 @@ export class FormsGroup extends HttpApiGroup.make("forms")
       success: Form,
       error: [ProjectNotFound, ProjectOwnerRequired, FormNameTaken, FormInvalid]
     }),
+    /** Owners only. */
+    HttpApiEndpoint.patch("update", "/projects/:projectId/forms/:formName", {
+      params: { projectId: ProjectId, formName: Schema.String },
+      payload: FormChanges,
+      success: Form,
+      error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound]
+    }),
+    /** Owners only. */
+    HttpApiEndpoint.patch("updateField", "/projects/:projectId/forms/:formName/fields/:fieldName", {
+      params: { projectId: ProjectId, formName: Schema.String, fieldName: Schema.String },
+      payload: FieldChanges,
+      success: Form,
+      error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound, FormInvalid]
+    }),
     /** A Form's Submissions in one Environment, newest first, 50 a page. */
     HttpApiEndpoint.get("submissions", "/environments/:environmentId/forms/:formName/submissions", {
       params: { environmentId: EnvironmentId, formName: Schema.String },
@@ -195,6 +257,22 @@ export class SubmitGroup extends HttpApiGroup.make("submit")
       payload: [SubmitPayload, SubmitPayload.pipe(HttpApiSchema.asJson({ contentType: "text/plain" }))],
       success: Schema.Struct({ id: SubmissionId }),
       error: [UnknownKey, OriginNotAllowed, FormNotFound, SubmissionInvalid]
+    }),
+    /**
+     * A public Form's visible Submissions in the key's Environment, newest first. Any site may
+     * read it. Other query parameters filter by equality on public non-JSON fields, such as
+     * `?post_id=abc`. A private Form answers FormNotFound, like a missing one.
+     */
+    HttpApiEndpoint.get("read", "/api/forms/:key/:formName/submissions", {
+      params: { key: Schema.String, formName: Schema.String },
+      query: {
+        _cursor: Schema.optional(Schema.String),
+        _limit: Schema.optional(
+          Schema.FiniteFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: PUBLIC_PAGE_SIZE.max }))
+        )
+      },
+      success: PublicSubmissionList,
+      error: [UnknownKey, FormNotFound, SubmissionFilterInvalid]
     })
   )
   .annotateMerge(OpenApi.annotations({ title: "Submit" })) {}
