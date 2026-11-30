@@ -111,3 +111,23 @@ _Avoid_: User profile, person
 **Annotation**:
 A short dated note on a Project, such as "Launched on Hacker News", with an optional description. It is drawn on the charts of the Environments it applies to (all of them unless narrowed), to explain a change later.
 _Avoid_: Event, marker, milestone
+
+## Forms
+
+**Form**:
+A named set of fields on a Project that sites send data to, such as `subscribers`, `comments` or `guestbook`. Each field has a declared type, and data that doesn't fit is turned away.
+_Avoid_: Collection, survey, "form" for the HTML element on the site
+
+**Submission**:
+One set of values someone sent to a Form, kept in the Environment it was sent to. It is not an Event and never counts in reports, though it may link to the Visitor and Session that sent it. Members can hide or delete it but never edit it.
+_Avoid_: Entry, response, record
+
+**Form visibility**:
+Whether a Form is public (anyone can read its visible Submissions, such as comments or a guestbook) or private (only Members can, such as subscribers or feedback).
+
+**Private field**:
+A field on a public Form whose values only Members ever see, such as a guestbook signer's email.
+
+**Moderation**:
+A public Form's choice of whether new Submissions are held until a Member approves them (the default) or shown immediately. Any Submission can be hidden or deleted by a Member at any time.
+_Avoid_: Review, approval queue
