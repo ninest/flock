@@ -145,6 +145,8 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
     .handle("create", ({ params, payload }) => CurrentMember.use(({ id }) => forms.create(id, params.projectId, payload)))
     .handle("update", ({ params, payload }) =>
       CurrentMember.use(({ id }) => forms.update(id, params.projectId, params.formName, payload)))
+    .handle("updateField", ({ params, payload }) =>
+      CurrentMember.use(({ id }) => forms.updateField(id, params.projectId, params.formName, params.fieldName, payload)))
     .handle("submissions", ({ params, query }) =>
       CurrentMember.use(({ id }) => submissions.list(id, params.environmentId, params.formName, query.cursor)))
 }))
@@ -152,17 +154,35 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
 const SubmitHandlers = (trusted: TrustedProxies) =>
   HttpApiBuilder.group(FlockApi, "submit", Effect.fn(function*(handlers) {
     const submissions = yield* Submissions
-    return handlers.handle("send", ({ params, payload, request }) => {
-      const context = requestContext(request, trusted)
-      if (request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")) {
-        // A plain HTML <form> post: answered with a redirect back to the site.
-        return submissions.sendFormPost(params.key, params.formName, payload as SubmitFormPost, { ...context, referer: request.headers["referer"] ?? null }).pipe(
-          Effect.map((sent) => "location" in sent ? HttpServerResponse.redirect(sent.location, { status: 303 }) : sent)
-        )
-      }
-      return submissions.send(params.key, params.formName, payload as SubmitPayload, context)
-    })
+    return handlers
+      .handle("send", ({ params, payload, request }) => {
+        const context = requestContext(request, trusted)
+        if (request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")) {
+          // A plain HTML <form> post: answered with a redirect back to the site.
+          return submissions.sendFormPost(params.key, params.formName, payload as SubmitFormPost, { ...context, referer: request.headers["referer"] ?? null }).pipe(
+            Effect.map((sent) => "location" in sent ? HttpServerResponse.redirect(sent.location, { status: 303 }) : sent)
+          )
+        }
+        return submissions.send(params.key, params.formName, payload as SubmitPayload, context)
+      })
+      .handle("read", ({ params, query, request }) =>
+        submissions.read(params.key, params.formName, {
+          cursor: query._cursor,
+          limit: query._limit,
+          filters: readFilters(request.url)
+        }))
   }))
+
+/** The read API's filters: every query parameter not starting with `_`, by name. */
+const readFilters = (url: string) => {
+  const filters: Record<string, string | Array<string>> = {}
+  for (const [name, value] of new URL(url, "http://flock").searchParams) {
+    if (name.startsWith("_")) continue
+    const seen = filters[name]
+    filters[name] = seen === undefined ? value : [...(typeof seen === "string" ? [seen] : seen), value]
+  }
+  return filters
+}
 
 const SignInHandlers = HttpApiBuilder.group(FlockApi, "signIn", Effect.fn(function*(handlers) {
   const { oidc, passwordSignIn } = yield* AuthConfig

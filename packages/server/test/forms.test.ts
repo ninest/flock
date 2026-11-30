@@ -115,7 +115,7 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
           name: "kitchen-sink",
           label: "Kitchen sink",
           fields: [
-            { name: "title", type: "text", required: true, maxLength: 50 },
+            { name: "title", type: "text", required: true, maxLength: 50, private: false },
             { name: "body", type: "long_text" },
             { name: "email", type: "email", required: true },
             { name: "website", type: "url" },
@@ -131,13 +131,13 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
           name: "kitchen-sink",
           label: "Kitchen sink",
           fields: [
-            { name: "title", type: "text", required: true, maxLength: 50 },
-            { name: "body", type: "long_text", required: false, maxLength: 5000 },
-            { name: "email", type: "email", required: true, maxLength: null },
-            { name: "website", type: "url", required: false, maxLength: null },
-            { name: "rating", type: "number", required: false, maxLength: null },
-            { name: "agree", type: "checkbox", required: false, maxLength: null },
-            { name: "extra_data", type: "json", required: false, maxLength: null }
+            { name: "title", type: "text", required: true, maxLength: 50, private: false },
+            { name: "body", type: "long_text", required: false, maxLength: 5000, private: false },
+            { name: "email", type: "email", required: true, maxLength: null, private: false },
+            { name: "website", type: "url", required: false, maxLength: null, private: false },
+            { name: "rating", type: "number", required: false, maxLength: null, private: false },
+            { name: "agree", type: "checkbox", required: false, maxLength: null, private: false },
+            { name: "extra_data", type: "json", required: false, maxLength: null, private: false }
           ],
           createdAt: "2026-03-01T10:00:00.000Z"
         }

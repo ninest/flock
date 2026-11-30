@@ -2,9 +2,11 @@
 // owners create and change. Submissions to them live in submissions.ts.
 import { PgClient } from "@effect/sql-pg"
 import {
+  type FieldChanges,
   type Form,
+  type FormChanges,
   type FormField,
-  type FormSettings,
+  type FormVisibility,
   FormId,
   FormInvalid,
   FormNameTaken,
@@ -26,7 +28,9 @@ interface Row {
   readonly id: string
   readonly name: string
   readonly label: string
-  readonly fields: ReadonlyArray<FormField>
+  readonly visibility: FormVisibility
+  /** Fields stored before Private fields existed have no `private`. */
+  readonly fields: ReadonlyArray<Omit<FormField, "private"> & { readonly private?: boolean }>
   readonly redirectUrl: string | null
   readonly createdAt: Date
 }
@@ -35,7 +39,8 @@ const toForm = (row: Row): Form => ({
   id: FormId.make(row.id),
   name: row.name,
   label: row.label,
-  fields: row.fields,
+  visibility: row.visibility,
+  fields: row.fields.map((field) => ({ ...field, private: field.private ?? false })),
   redirectUrl: row.redirectUrl,
   createdAt: DateTime.makeUnsafe(row.createdAt)
 })
@@ -58,7 +63,7 @@ const checkFields = (fields: NewForm["fields"]): Effect.Effect<Array<FormField>,
       } else if (field.maxLength !== undefined) {
         return yield* new FormInvalid({ field: field.name, message: `A ${field.type} field has no max length setting` })
       }
-      checked.push({ name: field.name, type: field.type, required: field.required ?? false, maxLength })
+      checked.push({ name: field.name, type: field.type, required: field.required ?? false, maxLength, private: field.private ?? false })
     }
     return checked
   })
@@ -69,16 +74,24 @@ export class Forms extends Context.Service<Forms, {
     project: ProjectId,
     form: NewForm
   ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNameTaken | FormInvalid>
-  /** Changes the settings given, leaving the rest as they are. Owners only. */
+  /** All of a Project's Forms, by URL name. Any Member of the Project may look. */
+  readonly list: (member: MemberId, project: ProjectId) => Effect.Effect<Array<Form>, ProjectNotFound>
+  readonly get: (member: MemberId, project: ProjectId, name: string) => Effect.Effect<Form, ProjectNotFound | FormNotFound>
+  /** Changes what is given, leaving the rest as it is. Owners only. */
   readonly update: (
     member: MemberId,
     project: ProjectId,
     name: string,
-    settings: FormSettings
+    changes: FormChanges
   ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound>
-  /** All of a Project's Forms, by URL name. Any Member of the Project may look. */
-  readonly list: (member: MemberId, project: ProjectId) => Effect.Effect<Array<Form>, ProjectNotFound>
-  readonly get: (member: MemberId, project: ProjectId, name: string) => Effect.Effect<Form, ProjectNotFound | FormNotFound>
+  /** Owners only. */
+  readonly updateField: (
+    member: MemberId,
+    project: ProjectId,
+    name: string,
+    field: string,
+    changes: FieldChanges
+  ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound | FormInvalid>
   /** A Project's Form by URL name, without an access check (the caller has made one). */
   readonly byName: (project: ProjectId | string, name: string) => Effect.Effect<Form, FormNotFound>
 }>()("flock/Forms") {
@@ -89,7 +102,7 @@ export class Forms extends Context.Service<Forms, {
       const projects = yield* Projects
 
       const select = (where: Fragment) =>
-        sql<Row>`SELECT id, name, label, fields, redirect_url, created_at FROM form WHERE ${where} ORDER BY name`.pipe(
+        sql<Row>`SELECT id, name, label, visibility, fields, redirect_url, created_at FROM form WHERE ${where} ORDER BY name`.pipe(
           Effect.map((rows) => rows.map(toForm)),
           Effect.orDie
         )
@@ -112,6 +125,7 @@ export class Forms extends Context.Service<Forms, {
                 projectId: project,
                 name: input.name,
                 label: input.label,
+                visibility: input.visibility ?? "private",
                 fields: sql.json(fields),
                 createdAt: DateTime.toDateUtc(now)
               })
@@ -121,19 +135,36 @@ export class Forms extends Context.Service<Forms, {
             return yield* byName(project, input.name).pipe(Effect.orDie)
           }),
 
-        update: (member, project, name, settings) =>
-          Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const form = yield* byName(project, name)
-            if (settings.redirectUrl !== undefined) {
-              yield* sql`UPDATE form SET redirect_url = ${settings.redirectUrl} WHERE id = ${form.id}`.pipe(Effect.orDie)
-            }
-            return yield* byName(project, name).pipe(Effect.orDie)
-          }),
-
         list: (member, project) => projects.get(member, project).pipe(Effect.andThen(select(sql`project_id = ${project}`))),
 
         get: (member, project, name) => projects.get(member, project).pipe(Effect.andThen(byName(project, name))),
+
+        update: (member, project, name, changes) =>
+          Effect.gen(function*() {
+            yield* projects.ownProject(member, project)
+            const form = yield* byName(project, name)
+            if (changes.visibility !== undefined) {
+              yield* sql`UPDATE form SET visibility = ${changes.visibility} WHERE id = ${form.id}`.pipe(Effect.orDie)
+            }
+            if (changes.redirectUrl !== undefined) {
+              yield* sql`UPDATE form SET redirect_url = ${changes.redirectUrl} WHERE id = ${form.id}`.pipe(Effect.orDie)
+            }
+            return yield* byName(project, name)
+          }),
+
+        updateField: (member, project, name, fieldName, changes) =>
+          Effect.gen(function*() {
+            yield* projects.ownProject(member, project)
+            const form = yield* byName(project, name)
+            if (!form.fields.some((field) => field.name === fieldName)) {
+              return yield* new FormInvalid({ field: fieldName, message: `The Form has no field "${fieldName}"` })
+            }
+            const fields = form.fields.map((field) =>
+              field.name === fieldName && changes.private !== undefined ? { ...field, private: changes.private } : field
+            )
+            yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
+            return yield* byName(project, name)
+          }),
 
         byName
       })

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
 
 const field = (name: string, type: Form["fields"][number]["type"], required = false, maxLength: number | null = null) =>
-  ({ name, type, required, maxLength })
+  ({ name, type, required, maxLength, private: false })
 
 const subscribers = {
   name: "subscribers",

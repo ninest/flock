@@ -50,7 +50,7 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
     return (
       <div className="page">
         <p><Link to="/projects/$projectId" params={{ projectId }} search={{ ...back, tab: "forms" }}>← Forms</Link></p>
-        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} back={back} isOwner={isOwner} onChange={reload} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
+        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} back={back} isOwner={isOwner} onChanged={reload} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
       </div>
     )
   }
@@ -162,15 +162,24 @@ const NewFormEditor = ({ projectId, onDone }: { projectId: ProjectId; onDone: ()
 }
 
 /** One Form: its fields, how to send to it, and its Submissions in the selected Environment. */
-const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onChange }: {
+const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onChanged }: {
   projectId: ProjectId
   form: Form
   environment: Environment
   timeZone: string
   back: ProjectSearch
   isOwner: boolean
-  onChange: () => void
-}) => (
+  onChanged: () => void
+}) => {
+  const action = useAction()
+  const formName = form.name
+  const change = (call: Parameters<typeof request>[0]) =>
+    void action.run(async () => {
+      await request(call)
+      onChanged()
+    })
+  const isPublic = form.visibility === "public"
+  return (
   <>
     <div className="section-head">
       <h1>{form.label}</h1>
@@ -184,12 +193,51 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
         Add your website's origin in <Link to="/projects/$projectId/settings" params={{ projectId }} search={environment.name === "production" ? {} : { env: environment.name }}>Project settings</Link>.
       </p>
     )}
-    <Rows columns={[{ label: "Field" }, { label: "Type", width: 100 }, { label: "Required", width: 80 }, { label: "Max length", width: 96, wide: true }]}>
+    <p>
+      {isOwner
+        ? (
+          <label>
+            Visibility{" "}
+            <select
+              value={form.visibility}
+              disabled={action.busy}
+              onChange={(e) => change((api) => api.forms.update({ params: { projectId, formName }, payload: { visibility: e.target.value as Form["visibility"] } }))}
+            >
+              <option value="private">Private: only Members read Submissions</option>
+              <option value="public">Public: anyone reads them through the read API</option>
+            </select>
+          </label>
+        )
+        : <>Visibility: {isPublic ? "public" : "private"}</>}
+    </p>
+    {isPublic && (
+      <p className="dim">
+        Sites read Submissions, without Private fields, from{" "}
+        <code>GET {location.origin}/api/forms/{environment.key}/{form.name}/submissions</code>. Add <code>?field=value</code> to filter.
+      </p>
+    )}
+    {action.alert}
+    <Rows columns={[{ label: "Field" }, { label: "Type", width: 100 }, { label: "Required", width: 80 }, { label: "Private", width: 72 }, { label: "Max length", width: 96, wide: true }]}>
       {form.fields.map((f) => (
         <div key={f.name} role="row" className="row">
           <span style={{ fontFamily: "var(--mono)" }}>{f.name}</span>
           <span>{typeLabel(f.type)}</span>
           <span>{f.required ? "Yes" : "No"}</span>
+          <span>
+            {isOwner
+              ? (
+                <input
+                  type="checkbox"
+                  aria-label={`${f.name} is a Private field`}
+                  title="A Private field's values are never shown by the read API"
+                  checked={f.private}
+                  disabled={action.busy}
+                  onChange={(e) =>
+                    change((api) => api.forms.updateField({ params: { projectId, formName, fieldName: f.name }, payload: { private: e.target.checked } }))}
+                />
+              )
+              : f.private ? "Yes" : "No"}
+          </span>
           <span {...wide}>{f.maxLength === null ? "–" : formatCount(f.maxLength)}</span>
         </div>
       ))}
@@ -199,11 +247,12 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
     <Snippet label="flock.submit snippet" text={scriptSnippet(form)} />
     <p className="dim">Or a plain HTML form, which needs no JavaScript:</p>
     <Snippet label="HTML form snippet" text={htmlSnippet(form, { origin: window.location.origin, key: environment.key })} />
-    <RedirectSetting key={form.redirectUrl ?? ""} projectId={projectId} form={form} isOwner={isOwner} onChange={onChange} />
+    <RedirectSetting key={form.redirectUrl ?? ""} projectId={projectId} form={form} isOwner={isOwner} onChange={onChanged} />
     <h2>Submissions</h2>
     <SubmissionRows key={`${environment.id}-${form.name}`} projectId={projectId} form={form} environment={environment} timeZone={timeZone} back={back} />
   </>
-)
+  )
+}
 
 const Snippet = ({ label, text }: { label: string; text: string }) => {
   const [copied, setCopied] = useState(false)
