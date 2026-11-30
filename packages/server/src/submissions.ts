@@ -6,17 +6,22 @@ import { PgClient } from "@effect/sql-pg"
 import {
   type EnvironmentId,
   type EnvironmentNotFound,
-  type FormNotFound,
+  type Form,
+  FormNotFound,
   type MemberId,
+  PUBLIC_PAGE_SIZE,
+  type PublicSubmissionList,
   type Submission,
   SubmissionId,
   type SubmissionInvalid,
   type SubmissionList,
+  SubmissionFilterInvalid,
   type SubmitPayload,
   OriginNotAllowed,
   UnknownKey
 } from "@flock/shared"
 import { Context, DateTime, Effect, Layer, Result } from "effect"
+import type { Fragment } from "effect/sql/Statement"
 import type { RequestContext } from "./enrichment.ts"
 import { Forms } from "./forms.ts"
 import { GeoIp } from "./geoip.ts"
@@ -29,7 +34,8 @@ const PAGE_SIZE = 50
 
 interface Row {
   readonly id: string
-  readonly values: Record<string, unknown>
+  /** JSON text: read as jsonb, the client would camel-case field names such as `post_id`. */
+  readonly values: string
   readonly pageUrl: string | null
   readonly country: string | null
   readonly receivedAt: Date
@@ -38,7 +44,7 @@ interface Row {
 const toSubmission = (row: Row): Submission => ({
   id: SubmissionId.make(row.id),
   receivedAt: DateTime.makeUnsafe(row.receivedAt),
-  values: row.values,
+  values: JSON.parse(row.values),
   pageUrl: row.pageUrl,
   country: row.country
 })
@@ -52,6 +58,20 @@ const decodeCursor = (cursor: string | undefined) => {
   return id === undefined || Number.isNaN(date.getTime()) ? undefined : { at: date, id }
 }
 
+/** What a site asks the read API for. `filters` is every query parameter not starting with `_`. */
+export interface PublicQuery {
+  readonly cursor: string | undefined
+  readonly limit: number | undefined
+  readonly filters: Readonly<Record<string, string | ReadonlyArray<string>>>
+}
+
+/** The fields anyone may read on a public Form. */
+const publicFields = (form: Form) => form.fields.filter((field) => !field.private)
+
+/** Keeps only the values of `fields`. */
+const pick = (values: Record<string, unknown>, fields: ReadonlyArray<{ readonly name: string }>) =>
+  Object.fromEntries(fields.filter((field) => field.name in values).map((field) => [field.name, values[field.name]]))
+
 export class Submissions extends Context.Service<Submissions, {
   readonly send: (
     key: string,
@@ -59,6 +79,15 @@ export class Submissions extends Context.Service<Submissions, {
     payload: SubmitPayload,
     request: RequestContext
   ) => Effect.Effect<{ readonly id: SubmissionId }, UnknownKey | OriginNotAllowed | FormNotFound | SubmissionInvalid>
+  /**
+   * A public Form's visible Submissions in the key's Environment, newest first, without Private
+   * fields. Anyone may look. A private Form is FormNotFound, like a missing one.
+   */
+  readonly read: (
+    key: string,
+    formName: string,
+    query: PublicQuery
+  ) => Effect.Effect<PublicSubmissionList, UnknownKey | FormNotFound | SubmissionFilterInvalid>
   /** A Form's Submissions in one Environment, newest first. Any Member of the Project may look. */
   readonly list: (
     member: MemberId,
@@ -131,7 +160,7 @@ export class Submissions extends Context.Service<Submissions, {
           const form = yield* forms.byName(environment.projectId, formName)
           const after = decodeCursor(cursor)
           const rows = yield* sql<Row>`
-            SELECT id, "values", page_url, country, received_at FROM submission
+            SELECT id, "values"::text AS "values", page_url, country, received_at FROM submission
             WHERE form_id = ${form.id} AND environment_id = ${environmentId}
               ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
             ORDER BY received_at DESC, id DESC
@@ -143,7 +172,59 @@ export class Submissions extends Context.Service<Submissions, {
           }
         })
 
-      return Submissions.of({ send, list })
+      /** One `field = value` condition per filter, on public non-JSON fields only. */
+      const filterConditions = (form: Form, filters: PublicQuery["filters"]) =>
+        Effect.gen(function*() {
+          const fields = new Map(publicFields(form).map((field) => [field.name, field]))
+          const conditions: Array<Fragment> = []
+          for (const [name, given] of Object.entries(filters)) {
+            const invalid = (message: string) => new SubmissionFilterInvalid({ field: name, message })
+            const field = fields.get(name)
+            if (field === undefined) return yield* invalid(`The Form has no public field "${name}" to filter on`)
+            if (field.type === "json") return yield* invalid(`"${name}" is a JSON field, which can't be filtered on`)
+            if (typeof given !== "string") return yield* invalid(`"${name}" is given more than once`)
+            let value: unknown = given
+            if (field.type === "number") {
+              value = given.trim() === "" ? Number.NaN : Number(given)
+              if (!Number.isFinite(value)) return yield* invalid(`"${name}" is a number field`)
+            } else if (field.type === "checkbox") {
+              if (given !== "true" && given !== "false") return yield* invalid(`"${name}" is a checkbox field: filter on true or false`)
+              value = given === "true"
+            }
+            // An unchecked checkbox may be stored as false or left out.
+            const stored = field.type === "checkbox" ? sql`COALESCE("values" -> ${name}, 'false'::jsonb)` : sql`"values" -> ${name}`
+            conditions.push(sql`${stored} = ${JSON.stringify(value)}::jsonb`)
+          }
+          return conditions
+        })
+
+      const read = Effect.fn("Submissions.read")(function*(key: string, formName: string, query: PublicQuery) {
+        const environment = yield* environmentByKey(key)
+        const form = yield* forms.byName(environment.projectId, formName)
+        if (form.visibility !== "public") return yield* new FormNotFound({ name: formName })
+        const filters = yield* filterConditions(form, query.filters)
+        const after = decodeCursor(query.cursor)
+        const limit = query.limit ?? PUBLIC_PAGE_SIZE.default
+        const rows = yield* sql<Row>`
+          SELECT id, "values"::text AS "values", page_url, country, received_at FROM submission
+          WHERE form_id = ${form.id} AND environment_id = ${environment.id}
+            ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
+            ${filters.length === 0 ? sql`` : sql`AND ${sql.and(filters)}`}
+          ORDER BY received_at DESC, id DESC
+          LIMIT ${limit + 1}`.pipe(Effect.orDie)
+        const page = rows.slice(0, limit)
+        const fields = publicFields(form)
+        return {
+          submissions: page.map((row) => ({
+            id: SubmissionId.make(row.id),
+            receivedAt: DateTime.makeUnsafe(row.receivedAt),
+            values: pick(JSON.parse(row.values), fields)
+          })),
+          nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!) : null
+        }
+      })
+
+      return Submissions.of({ send, read, list })
     })
   )
 }
