@@ -131,7 +131,14 @@ export const Submission = Schema.Struct({
   /** The page it was sent from, if known. */
   pageUrl: Schema.NullOr(Schema.String),
   /** ISO country code from GeoIP, if known. */
-  country: Schema.NullOr(Schema.String)
+  country: Schema.NullOr(Schema.String),
+  /**
+   * The sender's Visitor ID (it opens the Visitor profile), when the browser script sent it in
+   * persistent Tracking mode; it follows the device if it identifies later. Null otherwise.
+   */
+  visitorId: Schema.NullOr(Schema.String),
+  /** The sender's Session at the time, if that Visitor had one in the last 30 minutes; null otherwise. */
+  sessionId: Schema.NullOr(Schema.String)
 })
 export type Submission = typeof Submission.Type
 
@@ -142,10 +149,15 @@ export const SubmissionList = Schema.Struct({
 })
 export type SubmissionList = typeof SubmissionList.Type
 
-/** What a site sends: the values by field name, and the page it was sent from. */
+/**
+ * What a site sends: the values by field name, the page it was sent from and, from the browser
+ * script in persistent Tracking mode, the Visitor ID it sends Events as (`distinct_id`).
+ */
 export const SubmitPayload = Schema.Struct({
   values: SubmissionValues,
-  pageUrl: Schema.optional(Schema.String)
+  pageUrl: Schema.optional(Schema.String),
+  /** Ignored unless the Project is in persistent Tracking mode. */
+  distinctId: Schema.optional(Schema.String)
 })
 export type SubmitPayload = typeof SubmitPayload.Type
 

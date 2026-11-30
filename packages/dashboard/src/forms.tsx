@@ -50,7 +50,7 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
     return (
       <div className="page">
         <p><Link to="/projects/$projectId" params={{ projectId }} search={{ ...back, tab: "forms" }}>← Forms</Link></p>
-        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} isOwner={isOwner} onChange={reload} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
+        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} back={back} isOwner={isOwner} onChange={reload} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
       </div>
     )
   }
@@ -162,11 +162,12 @@ const NewFormEditor = ({ projectId, onDone }: { projectId: ProjectId; onDone: ()
 }
 
 /** One Form: its fields, how to send to it, and its Submissions in the selected Environment. */
-const FormPage = ({ projectId, form, environment, timeZone, isOwner, onChange }: {
+const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onChange }: {
   projectId: ProjectId
   form: Form
   environment: Environment
   timeZone: string
+  back: ProjectSearch
   isOwner: boolean
   onChange: () => void
 }) => (
@@ -200,7 +201,7 @@ const FormPage = ({ projectId, form, environment, timeZone, isOwner, onChange }:
     <Snippet label="HTML form snippet" text={htmlSnippet(form, { origin: window.location.origin, key: environment.key })} />
     <RedirectSetting key={form.redirectUrl ?? ""} projectId={projectId} form={form} isOwner={isOwner} onChange={onChange} />
     <h2>Submissions</h2>
-    <SubmissionRows key={`${environment.id}-${form.name}`} form={form} environment={environment} timeZone={timeZone} />
+    <SubmissionRows key={`${environment.id}-${form.name}`} projectId={projectId} form={form} environment={environment} timeZone={timeZone} back={back} />
   </>
 )
 
@@ -263,7 +264,14 @@ const showValue = (value: unknown) => value === undefined ? "" : typeof value ==
  * Newest first. The first page refreshes every 30 seconds until "Show more" loads an older page;
  * from then on the list is a snapshot, so the pages line up.
  */
-const SubmissionRows = ({ form, environment, timeZone }: { form: Form; environment: Environment; timeZone: string }) => {
+const SubmissionRows = ({ projectId, form, environment, timeZone, back }: {
+  projectId: ProjectId
+  form: Form
+  environment: Environment
+  timeZone: string
+  /** The search to keep on links out (the Environment and time range). */
+  back: ProjectSearch
+}) => {
   const load = (cursor?: string) =>
     request((api) => api.forms.submissions({ params: { environmentId: environment.id, formName: form.name }, query: { cursor } }))
   const [older, setOlder] = useState<{ submissions: ReadonlyArray<Submission>; cursor: string | null | undefined }>({ submissions: [], cursor: undefined })
@@ -290,7 +298,8 @@ const SubmissionRows = ({ form, environment, timeZone }: { form: Form; environme
           { label: "Values" },
           { label: "Received", width: 132 },
           { label: "Page", width: 260, wide: true },
-          { label: "Country", width: 132, wide: true }
+          { label: "Country", width: 132, wide: true },
+          { label: "Sender", width: 132, wide: true }
         ]}
       >
         {!data ? pending(error, "Submissions") : submissions.length === 0 ? (
@@ -305,6 +314,16 @@ const SubmissionRows = ({ form, environment, timeZone }: { form: Form; environme
             <span>{formatStart(s.receivedAt, timeZone, now)}</span>
             <span {...wide} title={s.pageUrl ?? undefined} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{s.pageUrl ?? "–"}</span>
             <span {...wide}>{s.country === null ? "Unknown" : countryName(s.country)}</span>
+            <span {...wide} style={{ display: "grid" }}>
+              {s.visitorId === null ? "–" : (
+                <Link to="/projects/$projectId/visitors/$visitorId" params={{ projectId, visitorId: s.visitorId }} search={back} title={s.visitorId} data-testid="submission-visitor" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {s.visitorId}
+                </Link>
+              )}
+              {s.sessionId !== null && (
+                <Link to="/projects/$projectId/sessions/$sessionId" params={{ projectId, sessionId: s.sessionId }} search={back} data-testid="submission-session">Session</Link>
+              )}
+            </span>
           </div>
         ))}
       </Rows>
