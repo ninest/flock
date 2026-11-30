@@ -118,6 +118,7 @@ export class Visitors extends Context.Service<Visitors, {
         const environments = sql`SELECT id FROM environment WHERE project_id = ${projectId}`
         yield* sql`UPDATE event SET visitor_id = ${visitorId} WHERE environment_id IN (${environments}) AND visitor_id = ${deviceId}`
         yield* sql`UPDATE session SET visitor_id = ${visitorId} WHERE environment_id IN (${environments}) AND visitor_id = ${deviceId}`
+        yield* sql`UPDATE submission SET visitor_id = ${visitorId} WHERE environment_id IN (${environments}) AND visitor_id = ${deviceId}`
       })
 
       return Visitors.of({ cookieless, persistent, identify })

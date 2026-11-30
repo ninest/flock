@@ -4,7 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import type { NewFormField, Project } from "@flock/shared"
 import { DateTime, Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { Harness } from "./harness.ts"
+import { Harness, pageview } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
 
@@ -143,13 +143,15 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
       assert.deepStrictEqual(
         submissions.map((s) => ({ ...s, id: s.id as string, receivedAt: DateTime.formatIso(s.receivedAt) })),
         [
-          { id: second.body.id as string, receivedAt: "2026-03-01T10:05:00.000Z", values: { email: "bob@example.com" }, pageUrl: null, country: null },
+          { id: second.body.id as string, receivedAt: "2026-03-01T10:05:00.000Z", values: { email: "bob@example.com" }, pageUrl: null, country: null, visitorId: null, sessionId: null },
           {
             id: first.body.id as string,
             receivedAt: "2026-03-01T10:00:00.000Z",
             values: { email: "ada@example.com", reason: "Curious" },
             pageUrl: "https://example.com/blog/hello",
-            country: "DE"
+            country: "DE",
+            visitorId: null,
+            sessionId: null
           }
         ]
       )
@@ -332,6 +334,95 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
       assert.notInclude(text, "203.0.113.7")
       assert.notInclude(text, "Mozilla")
       assert.notInclude(text, "Safari")
+    }))
+
+  /** A `subscribers` Form on a Project in persistent Tracking mode. */
+  const persistentProjectWithForm = Effect.gen(function*() {
+    const h = yield* Harness
+    const project = yield* projectWithForm()
+    yield* h.client.projects.update({ params: { projectId: project.id }, payload: { trackingMode: "persistent" } })
+    return project
+  })
+  const visitAs = (key: string, distinctId: string) =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      yield* h.ingest(key, [{ ...pageview({ $url: "https://example.com/" }), distinct_id: distinctId }])
+    })
+
+  it.effect("a Submission sent with a Visitor ID links to that Visitor and their current Session, and no Event is recorded", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* persistentProjectWithForm
+      const [production] = project.environments
+      yield* at("2026-03-01T10:00:00Z")
+      yield* visitAs(production!.key, "device-1")
+      yield* at("2026-03-01T10:10:00Z")
+      const sent = yield* submit(production!.key, { values: { email: "ada@example.com" }, distinctId: "device-1" })
+      assert.strictEqual(sent.status, 200)
+
+      const [submission] = yield* listSubmissions(project)
+      const range = { period: "custom", from: "2026-03-01", to: "2026-03-01" } as const
+      const sessions = yield* h.sessions(production!.id, range)
+      assert.strictEqual(sessions.sessions.length, 1)
+      assert.deepStrictEqual(
+        { visitorId: submission!.visitorId, sessionId: submission!.sessionId },
+        { visitorId: "device-1", sessionId: sessions.sessions[0]!.id }
+      )
+      // Still the one Pageview: the Submission is not an Event (ADR 0006).
+      const session = yield* h.session(production!.id, sessions.sessions[0]!.id)
+      assert.deepStrictEqual(session.timeline.map((e) => e.name), ["$pageview"])
+    }))
+
+  it.effect("a Submission without a Visitor ID, or from a cookieless Project, links to no Visitor or Session", () =>
+    Effect.gen(function*() {
+      const cookieless = yield* projectWithForm()
+      yield* at("2026-03-01T10:00:00Z")
+      yield* visitAs(cookieless.environments[0]!.key, "device-1")
+      yield* submit(cookieless.environments[0]!.key, { values: { email: "ada@example.com" }, distinctId: "device-1" })
+      const persistent = yield* persistentProjectWithForm
+      yield* submit(persistent.environments[0]!.key, { values: { email: "bob@example.com" } })
+
+      for (const project of [cookieless, persistent]) {
+        const [submission] = yield* listSubmissions(project)
+        assert.deepStrictEqual([submission!.visitorId, submission!.sessionId], [null, null])
+      }
+    }))
+
+  it.effect("a Visitor with no Session in the last 30 minutes is linked without a Session", () =>
+    Effect.gen(function*() {
+      const project = yield* persistentProjectWithForm
+      const key = project.environments[0]!.key
+      yield* at("2026-03-01T10:00:00Z")
+      yield* visitAs(key, "device-1")
+      yield* at("2026-03-01T10:31:00Z")
+      yield* submit(key, { values: { email: "ada@example.com" }, distinctId: "device-1" })
+      const [submission] = yield* listSubmissions(project)
+      assert.deepStrictEqual([submission!.visitorId, submission!.sessionId], ["device-1", null])
+    }))
+
+  it.effect("a Submission follows its Visitor when the device later identifies, and its Session when a late Event joins Sessions", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* persistentProjectWithForm
+      const environment = project.environments[0]!
+      yield* at("2026-03-01T10:00:00Z")
+      yield* visitAs(environment.key, "device-1")
+      yield* at("2026-03-01T10:40:00Z")
+      yield* visitAs(environment.key, "device-1")
+      yield* at("2026-03-01T10:41:00Z")
+      yield* submit(environment.key, { values: { email: "ada@example.com" }, distinctId: "device-1" })
+      // A late Event from 10:20 joins the 10:00 and 10:40 Sessions into the earlier one.
+      yield* h.ingest(environment.key, [{ ...pageview(), distinct_id: "device-1", timestamp: "2026-03-01T10:20:00Z" }])
+      yield* h.ingest(environment.key, [{ ...pageview(), name: "$identify", distinct_id: "user-42", properties: { $anon_distinct_id: "device-1" } }])
+
+      const range = { period: "custom", from: "2026-03-01", to: "2026-03-01" } as const
+      const sessions = yield* h.sessions(environment.id, range)
+      assert.strictEqual(sessions.sessions.length, 1)
+      const [submission] = yield* listSubmissions(project)
+      assert.deepStrictEqual(
+        { visitorId: submission!.visitorId, sessionId: submission!.sessionId },
+        { visitorId: "user-42", sessionId: sessions.sessions[0]!.id }
+      )
     }))
 
   it.effect("Submissions come 50 a page, and the cursor gives the older ones", () =>

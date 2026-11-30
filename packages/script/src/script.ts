@@ -11,9 +11,12 @@
 //   afresh, so Identify and Reset apply to all open tabs.
 //   The snippet may be stale, so the script first asks `/api/ingest/config` for the Project's
 //   mode. If the Project is cookieless now, it clears its keys and behaves as cookieless.
+// `flock.submit(form, values)` sends a Submission to a Form (not an Event, ADR 0006), with the page
+// URL and, in persistent mode, the Visitor ID; the server links it to that Visitor's Session.
 const tag = document.currentScript as HTMLScriptElement
 const key = tag.dataset.key
-const endpoint = `${tag.dataset.api ?? new URL(tag.src).origin}/api/ingest`
+const api = `${tag.dataset.api ?? new URL(tag.src).origin}/api`
+const endpoint = `${api}/ingest`
 
 /** A v4 UUID. `crypto.randomUUID` only exists on secure (https) pages; `getRandomValues` works everywhere. */
 const uuid = () =>
@@ -145,11 +148,40 @@ const reset = () =>
     save("flock_id", uuid())
   })
 
+/** Why `flock.submit` failed: `code` is the validation code (with `field`), the server's error tag, or `network`. */
+export type SubmitError = Error & { name: "FlockSubmitError"; code: string; field?: string }
+
+/**
+ * Sends a Submission to the Form named `form`, with the page URL and, in persistent mode, the Visitor
+ * ID. Resolves to its ID; rejects with a `SubmitError`.
+ */
+const submit = (form: string, values: Record<string, unknown>): Promise<{ id: string }> => {
+  const pageUrl = location.href
+  const fail = (code: string, message: string, field?: string): never => {
+    throw Object.assign(new Error(message), { name: "FlockSubmitError", code, field })
+  }
+  return Promise.resolve(ready).then(() =>
+    fetch(`${api}/forms/${encodeURIComponent(key!)}/${encodeURIComponent(form)}/submissions`, {
+      method: "POST",
+      // text/plain, like Events: no CORS preflight.
+      body: JSON.stringify({ values, pageUrl, distinctId: persistent ? distinctId() : undefined })
+    }).then(
+      (r) => r.json().then((body) => r.ok ? body : fail(body.code ?? body._tag, body.message, body.field), () => fail("network", `Flock answered ${r.status}`)),
+      () => fail("network", "Flock can't be reached")
+    )
+  )
+}
+
 declare global {
   interface Window {
-    flock: { track: (name: string, properties?: EventProperties) => void; identify: (id: string, options?: IdentifyOptions) => void; reset: () => void }
+    flock: {
+      track: (name: string, properties?: EventProperties) => void
+      identify: (id: string, options?: IdentifyOptions) => void
+      reset: () => void
+      submit: (form: string, values: Record<string, unknown>) => Promise<{ id: string }>
+    }
   }
 }
-window.flock = { track: send, identify, reset }
+window.flock = { track: send, identify, reset, submit }
 
 pageview()

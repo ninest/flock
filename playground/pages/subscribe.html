@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Playground: Subscribe</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <nav><a href="/">Home</a><a href="/pricing">Pricing</a><a href="/blog">Blog</a><a href="/sources">Sources</a><a href="/spa">SPA</a><a href="/subscribe">Subscribe</a><a href="/ingest">Raw ingest</a></nav>
+    <h1>Subscribe</h1>
+    <p>
+      A sample Form: this sends a Submission to the Playground Project's <code>subscribers</code> Form
+      (fields <code>email</code>, required, and <code>reason</code>) with
+      <code>flock.submit("subscribers", { email, reason })</code>. In persistent mode it also sends the
+      Visitor ID, so the dashboard links the Submission to this Visitor and their Session. No Event is sent.
+    </p>
+    <form id="subscribe">
+      <p><label>Email <input name="email" type="email" /></label></p>
+      <p><label>Why are you subscribing? <input name="reason" /></label></p>
+      <p><button type="submit">Subscribe</button></p>
+    </form>
+    <p id="result" role="status"></p>
+    <script>
+      document.getElementById("subscribe").onsubmit = async (e) => {
+        e.preventDefault()
+        const data = new FormData(e.target)
+        const result = document.getElementById("result")
+        try {
+          const { id } = await flock.submit("subscribers", { email: data.get("email"), reason: data.get("reason") })
+          result.textContent = `Thanks for subscribing! (${id})`
+        } catch (error) {
+          result.textContent = `Error (${error.code}${error.field ? ` on ${error.field}` : ""}): ${error.message}`
+        }
+      }
+    </script>
+  </body>
+</html>

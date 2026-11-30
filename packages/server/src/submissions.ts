@@ -1,6 +1,7 @@
 // Submissions: values a site sends to a Form, kept in the Environment whose key they came with.
 // They are not Events (ADR 0006): they never pass through ingest, reports or retention.
-// Pipeline: key -> Environment, Origin rule, Form, validation (submission-rules.ts), country, insert.
+// Pipeline: key -> Environment, Origin rule, Form, validation (submission-rules.ts), country,
+// Visitor and Session (persistent Tracking mode only), insert. No Event is created.
 // No IP address or user agent is stored; the IP is only used for the GeoIP lookup.
 import { PgClient } from "@effect/sql-pg"
 import {
@@ -24,6 +25,8 @@ import { originAllowed } from "./ingest-rules.ts"
 import { makeId } from "./keys.ts"
 import { validateSubmission } from "./submission-rules.ts"
 import { Projects } from "./projects.ts"
+import { SESSION_TIMEOUT_MINUTES } from "./sessions.ts"
+import { Visitors } from "./visitors.ts"
 
 const PAGE_SIZE = 50
 
@@ -33,6 +36,8 @@ interface Row {
   readonly pageUrl: string | null
   readonly country: string | null
   readonly receivedAt: Date
+  readonly visitorId: string | null
+  readonly sessionId: string | null
 }
 
 const toSubmission = (row: Row): Submission => ({
@@ -40,7 +45,9 @@ const toSubmission = (row: Row): Submission => ({
   receivedAt: DateTime.makeUnsafe(row.receivedAt),
   values: row.values,
   pageUrl: row.pageUrl,
-  country: row.country
+  country: row.country,
+  visitorId: row.visitorId,
+  sessionId: row.sessionId
 })
 
 /** A page boundary: the last Submission's time and id. */
@@ -74,15 +81,34 @@ export class Submissions extends Context.Service<Submissions, {
       const forms = yield* Forms
       const projects = yield* Projects
       const geoIp = yield* GeoIp
+      const visitors = yield* Visitors
 
       const environmentByKey = (key: string) =>
-        sql<{ id: string; projectId: string; allowedOrigins: ReadonlyArray<string> }>`
-          SELECT id, project_id, allowed_origins FROM environment WHERE key = ${key}`.pipe(
+        sql<{ id: string; projectId: string; allowedOrigins: ReadonlyArray<string>; trackingMode: string }>`
+          SELECT e.id, e.project_id, e.allowed_origins, p.tracking_mode
+          FROM environment e JOIN project p ON p.id = e.project_id
+          WHERE e.key = ${key}`.pipe(
           Effect.orDie,
           Effect.flatMap(([environment]) =>
             environment ? Effect.succeed(environment) : Effect.fail(new UnknownKey({ message: "No Environment has this key" }))
           )
         )
+
+      /**
+       * The Visitor a persistent Visitor ID stands for, and their Session with activity in the last
+       * 30 minutes, if any. Linked only: the Submission never starts or extends a Session.
+       */
+      const linkSender = (environmentId: string, projectId: string, distinctId: string, at: DateTime.Utc) =>
+        Effect.gen(function*() {
+          const visitorId = yield* visitors.persistent({ projectId, distinctId })
+          const [session] = yield* sql<{ id: string }>`
+            SELECT id FROM session
+            WHERE environment_id = ${environmentId} AND visitor_id = ${visitorId}
+              AND last_seen_at >= ${DateTime.toDateUtc(at)}::timestamptz - make_interval(mins => ${SESSION_TIMEOUT_MINUTES})
+            ORDER BY last_seen_at DESC, id
+            LIMIT 1`
+          return { visitorId, sessionId: session?.id ?? null }
+        }).pipe(Effect.orDie)
 
       const send = Effect.fn("Submissions.send")(function*(
         key: string,
@@ -110,6 +136,9 @@ export class Submissions extends Context.Service<Submissions, {
         if (Result.isFailure(values)) return yield* values.failure
         const location = request.ip ? yield* geoIp.lookup(request.ip) : { country: null }
         const receivedAt = yield* DateTime.now
+        const sender = payload.distinctId !== undefined && environment.trackingMode === "persistent"
+          ? yield* linkSender(environment.id, environment.projectId, payload.distinctId, receivedAt)
+          : { visitorId: null, sessionId: null }
         const id = SubmissionId.make(makeId("sub"))
         yield* sql`INSERT INTO submission ${
           sql.insert({
@@ -119,7 +148,8 @@ export class Submissions extends Context.Service<Submissions, {
             values: sql.json(values.success),
             pageUrl: payload.pageUrl ?? null,
             country: location.country,
-            receivedAt: DateTime.toDateUtc(receivedAt)
+            receivedAt: DateTime.toDateUtc(receivedAt),
+            ...sender
           })
         }`.pipe(Effect.orDie)
         return { id }
@@ -131,7 +161,7 @@ export class Submissions extends Context.Service<Submissions, {
           const form = yield* forms.byName(environment.projectId, formName)
           const after = decodeCursor(cursor)
           const rows = yield* sql<Row>`
-            SELECT id, "values", page_url, country, received_at FROM submission
+            SELECT id, "values", page_url, country, received_at, visitor_id, session_id FROM submission
             WHERE form_id = ${form.id} AND environment_id = ${environmentId}
               ${after === undefined ? sql`` : sql`AND (received_at, id) < (${after.at}, ${after.id})`}
             ORDER BY received_at DESC, id DESC

@@ -39,6 +39,19 @@ export interface IngestRequest {
   readonly events: ReadonlyArray<SentEvent>
 }
 
+/** One Submission request to a Form's submit endpoint. */
+export interface SubmitRequest {
+  /** The Environment key and Form name from the path. */
+  readonly key: string
+  readonly form: string
+  readonly method: string
+  readonly contentType: string | undefined
+  readonly body: Record<string, unknown>
+}
+
+/** How the stubbed submit endpoint answers: a status and JSON body, or `"network"` to fail the request. */
+export type SubmitResponse = { readonly status: number; readonly body: unknown } | "network"
+
 /** Launches one headless Chromium for the test file. */
 export const useBrowser = (): (() => Browser) => {
   let browser: Browser | undefined
@@ -60,6 +73,10 @@ export interface Playground {
   readonly requests: Array<IngestRequest>
   /** Every Event sent so far, in order. */
   readonly events: () => Array<SentEvent>
+  /** Every Submission request so far, in order. */
+  readonly submissions: Array<SubmitRequest>
+  /** Sets how the submit endpoint answers from now on (default 200 `{ id: "sub_seam2" }`). */
+  readonly respondToSubmit: (response: SubmitResponse) => void
   /** Opens a playground path, e.g. "/spa". */
   readonly goto: (path: string) => Promise<void>
   /** Resolves once at least `count` Events were sent, with all Events sent so far. */
@@ -89,6 +106,8 @@ export const openPlayground = async (
     }, options.localStorage)
   }
   const requests: Array<IngestRequest> = []
+  const submissions: Array<SubmitRequest> = []
+  let submitResponse: SubmitResponse = { status: 200, body: { id: "sub_seam2" } }
   await context.route(`${PLAYGROUND}/**`, async (route) => {
     const page = await renderPlayground(new URL(route.request().url()).pathname, {
       api: FLOCK,
@@ -121,6 +140,24 @@ export const openPlayground = async (
       body: JSON.stringify({ accepted: batch.events.length, rejected: [] })
     })
   })
+  await context.route(`${FLOCK}/api/forms/**`, async (route) => {
+    const request = route.request()
+    const [key, form] = new URL(request.url()).pathname.split("/").slice(3).map(decodeURIComponent)
+    submissions.push({
+      key: key!,
+      form: form!,
+      method: request.method(),
+      contentType: await request.headerValue("content-type") ?? undefined,
+      body: JSON.parse(request.postData() ?? "null")
+    })
+    if (submitResponse === "network") return route.abort()
+    await route.fulfill({
+      status: submitResponse.status,
+      contentType: "application/json",
+      headers: { "access-control-allow-origin": "*" },
+      body: JSON.stringify(submitResponse.body)
+    })
+  })
   const newPage = async () => {
     const page = await context.newPage()
     page.on("pageerror", (e) => console.error("pageerror", e.message))
@@ -132,6 +169,10 @@ export const openPlayground = async (
     page,
     requests,
     events,
+    submissions,
+    respondToSubmit: (response) => {
+      submitResponse = response
+    },
     goto: async (path) => {
       await page.goto(`${PLAYGROUND}${path}`)
     },
