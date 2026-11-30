@@ -165,6 +165,7 @@ const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function
       ))
     .handle("moderate", ({ params, payload }) =>
       CurrentMember.use(({ id }) => submissions.moderate(id, params.environmentId, params.formName, payload)))
+    .handle("submissionCounts", ({ params }) => CurrentMember.use(({ id }) => submissions.counts(id, params.environmentId)))
     .handle("pending", ({ params }) => CurrentMember.use(({ id }) => submissions.pending(id, params.environmentId)))
 }))
 

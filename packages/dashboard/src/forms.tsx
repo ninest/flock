@@ -54,6 +54,11 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
     [environment.id],
     30_000
   )
+  const { data: submissionCounts } = usePoll(
+    () => request((api) => api.forms.submissionCounts({ params: { environmentId: environment.id } })),
+    [environment.id],
+    30_000
+  )
   const [creating, setCreating] = useState(false)
   const open = search.form === undefined ? undefined : forms?.find((f) => f.name === search.form)
   const back = sharedSearch(search)
@@ -75,12 +80,15 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
       {!forms ? pending(error, "Forms") : forms.length === 0 ? (
         <Notice>No Forms yet. A Form collects data your sites send, such as subscribers or feedback.</Notice>
       ) : (
-        <Rows variant="end" testId="forms" columns={[{ label: "Form" }, { label: "URL name", width: 200 }, { label: "Fields", width: 64, wide: true }, { label: "Pending", width: 72 }]}>
+        <Rows variant="end" testId="forms" columns={[{ label: "Form" }, { label: "URL name", width: 200 }, { label: "Fields", width: 64, wide: true }, { label: "Submissions", width: 96 }, { label: "Pending", width: 72 }]}>
           {forms.map((form) => (
             <Link key={form.id} role="row" className="row" to="/projects/$projectId" params={{ projectId }} search={{ ...back, tab: "forms", form: form.name }}>
               <span style={{ fontWeight: 500 }}>{form.label}</span>
               <span style={{ fontFamily: "var(--mono)" }}>{form.name}</span>
               <span {...wide}>{formatCount(currentFields(form.fields).length)}</span>
+              <span data-testid="form-submissions" title={`Submissions in ${environment.name}`}>
+                {submissionCounts?.[form.name] === undefined ? "–" : formatCount(submissionCounts[form.name]!)}
+              </span>
               <span>
                 {(pendingCounts?.[form.name] ?? 0) > 0
                   ? <span className="pending-count" data-testid="form-pending" title="Submissions awaiting approval">{formatCount(pendingCounts![form.name]!)}</span>

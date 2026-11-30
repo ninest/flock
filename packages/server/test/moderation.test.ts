@@ -184,7 +184,37 @@ layer(Harness.layer())("Moderation", (it) => {
       assert.deepStrictEqual(yield* h.client.forms.pending({ params: { environmentId: prod.id } }), { comments: 2, guestbook: 0 })
     }))
 
-  it.effect("a viewer sees statuses and pending counts but can't moderate or change Moderation", () =>
+  it.effect("each Form's Submission count in an Environment covers every status, private Forms included, and drops deleted ones", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* projectWithComments()
+      yield* h.client.forms.create({
+        params: { projectId: project.id },
+        payload: { name: "feedback", label: "Feedback", fields: [{ name: "message", type: "text" }] }
+      })
+      yield* h.client.forms.create({
+        params: { projectId: project.id },
+        payload: { name: "unused", label: "Unused", fields: [{ name: "message", type: "text" }] }
+      })
+      const prod = production(project)
+      const dev = project.environments.find((environment) => environment.name === "dev")!
+      const first = yield* send(prod.key, { message: "One" })
+      const second = yield* send(prod.key, { message: "Two" })
+      yield* send(prod.key, { message: "Three" })
+      yield* send(prod.key, { message: "Private" }, "feedback")
+      yield* send(dev.key, { message: "Dev" })
+      const comments = { environmentId: prod.id, formName: "comments" }
+      yield* h.client.forms.moderate({ params: comments, payload: { action: "approve", ids: [first] } })
+      yield* h.client.forms.moderate({ params: comments, payload: { action: "hide", ids: [second] } })
+
+      assert.deepStrictEqual(yield* h.client.forms.submissionCounts({ params: { environmentId: prod.id } }), { comments: 3, feedback: 1, unused: 0 })
+      assert.deepStrictEqual(yield* h.client.forms.submissionCounts({ params: { environmentId: dev.id } }), { comments: 1, feedback: 0, unused: 0 })
+
+      yield* h.client.forms.moderate({ params: comments, payload: { action: "delete", ids: [first] } })
+      assert.deepStrictEqual((yield* h.client.forms.submissionCounts({ params: { environmentId: prod.id } })).comments, 2)
+    }))
+
+  it.effect("a viewer sees statuses, Submission and pending counts but can't moderate or change Moderation", () =>
     Effect.gen(function*() {
       const h = yield* Harness
       const project = yield* projectWithComments()
@@ -198,6 +228,7 @@ layer(Harness.layer())("Moderation", (it) => {
       const list = yield* viewer.client.forms.submissions({ params: { environmentId, formName: "comments" }, query: {} })
       assert.deepStrictEqual(list.submissions.map((s) => s.status), ["held"])
       assert.deepStrictEqual(yield* viewer.client.forms.pending({ params: { environmentId } }), { comments: 1 })
+      assert.deepStrictEqual(yield* viewer.client.forms.submissionCounts({ params: { environmentId } }), { comments: 1 })
 
       const refusals = []
       for (const action of ["approve", "hide", "unhide", "delete"] as const) {

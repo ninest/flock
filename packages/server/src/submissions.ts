@@ -24,6 +24,7 @@ import {
   type Submission,
   SubmissionId,
   type SubmissionInvalid,
+  type SubmissionCounts,
   type SubmissionList,
   type SubmissionStatus,
   type SubmissionValues,
@@ -211,6 +212,8 @@ export class Submissions extends Context.Service<Submissions, {
     formName: string,
     moderate: Moderate
   ) => Effect.Effect<{ readonly changed: number }, EnvironmentNotFound | ProjectOwnerRequired | FormNotFound>
+  /** Submissions per Form in one Environment, whatever their status. Any Member of the Project may look. */
+  readonly counts: (member: MemberId, environment: EnvironmentId) => Effect.Effect<SubmissionCounts, EnvironmentNotFound>
   /** Held Submissions per public Form in one Environment. Any Member of the Project may look. */
   readonly pending: (member: MemberId, environment: EnvironmentId) => Effect.Effect<PendingCounts, EnvironmentNotFound>
 }>()("flock/Submissions") {
@@ -459,6 +462,18 @@ export class Submissions extends Context.Service<Submissions, {
           return Object.fromEntries(rows.map((row) => [row.name, row.held]))
         })
 
+      const counts = Effect.fn("Submissions.counts")(function*(member: MemberId, environmentId: EnvironmentId) {
+        const environment = yield* projects.environment(member, environmentId)
+        const rows = yield* sql<{ name: string; submissions: number }>`
+          SELECT f.name, (
+            SELECT count(*)::int FROM submission s WHERE s.form_id = f.id AND s.environment_id = ${environmentId}
+          ) AS submissions
+          FROM form f
+          WHERE f.project_id = ${environment.projectId}
+          ORDER BY f.name`.pipe(Effect.orDie)
+        return Object.fromEntries(rows.map((row) => [row.name, row.submissions]))
+      })
+
       /** One `field = value` condition per filter, on public non-JSON fields only. */
       const filterConditions = (form: Form, filters: PublicQuery["filters"]) =>
         Effect.gen(function*() {
@@ -511,7 +526,7 @@ export class Submissions extends Context.Service<Submissions, {
         }
       })
 
-      return Submissions.of({ send, sendFormPost, read, list, exportCsv, moderate, pending })
+      return Submissions.of({ send, sendFormPost, read, list, exportCsv, moderate, counts, pending })
     })
   )
 }

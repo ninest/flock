@@ -313,6 +313,13 @@ export const SUBMIT_RATE_LIMIT = 10
 export const PendingCounts = Schema.Record(Schema.String, Schema.Number)
 export type PendingCounts = typeof PendingCounts.Type
 
+/**
+ * How many Submissions each Form has in one Environment, whatever their status, by URL name
+ * (zero included). Deleted ones aren't counted.
+ */
+export const SubmissionCounts = Schema.Record(Schema.String, Schema.Number)
+export type SubmissionCounts = typeof SubmissionCounts.Type
+
 /** A Project's Forms. Anyone the Project is shared with reads them; only owners create them. */
 export class FormsGroup extends HttpApiGroup.make("forms")
   .add(
@@ -401,6 +408,12 @@ export class FormsGroup extends HttpApiGroup.make("forms")
       payload: Moderate,
       success: Schema.Struct({ changed: Schema.Number }),
       error: [EnvironmentNotFound, ProjectOwnerRequired, FormNotFound]
+    }),
+    /** The Forms list's counts: Submissions per Form in one Environment. */
+    HttpApiEndpoint.get("submissionCounts", "/environments/:environmentId/submission-counts", {
+      params: { environmentId: EnvironmentId },
+      success: SubmissionCounts,
+      error: EnvironmentNotFound
     }),
     /** The pending badge: held Submissions per public Form in one Environment. */
     HttpApiEndpoint.get("pending", "/environments/:environmentId/pending-submissions", {
