@@ -68,6 +68,30 @@ const submit = (key: string, body: unknown, options: SubmitOptions = {}) =>
     return { status: response.status, body: json }
   })
 
+interface PostOptions extends SubmitOptions {
+  readonly referer?: string | null
+}
+
+/** POSTs a plain HTML `<form>`: form-encoded, with an Origin and a Referer (a page on `SITE` unless given). */
+const post = (key: string, fields: Record<string, string>, options: PostOptions = {}) =>
+  Effect.gen(function*() {
+    const h = yield* Harness
+    const headers = new Headers({ "content-type": "application/x-www-form-urlencoded" })
+    const origin = options.origin === undefined ? SITE : options.origin
+    if (origin !== null) headers.set("origin", origin)
+    const referer = options.referer === undefined ? `${SITE}/subscribe` : options.referer
+    if (referer !== null) headers.set("referer", referer)
+    const response = yield* Effect.promise(() =>
+      h.fetch(`/api/forms/${key}/${options.form ?? "subscribers"}/submissions`, {
+        method: "POST",
+        headers,
+        body: new URLSearchParams(fields).toString(),
+        redirect: "manual"
+      })
+    )
+    return { status: response.status, location: response.headers.get("location") }
+  })
+
 const listSubmissions = (project: Project, environment = 0) =>
   Effect.gen(function*() {
     const h = yield* Harness
@@ -91,7 +115,7 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
           name: "kitchen-sink",
           label: "Kitchen sink",
           fields: [
-            { name: "title", type: "text", required: true, maxLength: 50 },
+            { name: "title", type: "text", required: true, maxLength: 50, private: false },
             { name: "body", type: "long_text" },
             { name: "email", type: "email", required: true },
             { name: "website", type: "url" },
@@ -107,13 +131,13 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
           name: "kitchen-sink",
           label: "Kitchen sink",
           fields: [
-            { name: "title", type: "text", required: true, maxLength: 50 },
-            { name: "body", type: "long_text", required: false, maxLength: 5000 },
-            { name: "email", type: "email", required: true, maxLength: null },
-            { name: "website", type: "url", required: false, maxLength: null },
-            { name: "rating", type: "number", required: false, maxLength: null },
-            { name: "agree", type: "checkbox", required: false, maxLength: null },
-            { name: "extra_data", type: "json", required: false, maxLength: null }
+            { name: "title", type: "text", required: true, maxLength: 50, private: false },
+            { name: "body", type: "long_text", required: false, maxLength: 5000, private: false },
+            { name: "email", type: "email", required: true, maxLength: null, private: false },
+            { name: "website", type: "url", required: false, maxLength: null, private: false },
+            { name: "rating", type: "number", required: false, maxLength: null, private: false },
+            { name: "agree", type: "checkbox", required: false, maxLength: null, private: false },
+            { name: "extra_data", type: "json", required: false, maxLength: null, private: false }
           ],
           createdAt: "2026-03-01T10:00:00.000Z"
         }
@@ -443,5 +467,121 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
       })
       assert.deepStrictEqual(second.submissions.map((s) => s.values.email), ["n1@example.com", "n0@example.com"])
       assert.strictEqual(second.nextCursor, null)
+    }))
+
+  it.effect("a plain HTML form post is kept with checkbox and number values converted and the Referer as its page, and redirects back with a success marker", () =>
+    Effect.gen(function*() {
+      const project = yield* projectWithForm({
+        fields: [
+          { name: "email", type: "email", required: true },
+          { name: "rating", type: "number" },
+          { name: "agree", type: "checkbox" },
+          { name: "newsletter", type: "checkbox" }
+        ]
+      })
+      const sent = yield* post(project.environments[0]!.key, { email: "ada@example.com", rating: "4.5", agree: "on" }, {
+        referer: "https://example.com/subscribe?ref=hn"
+      })
+      assert.deepStrictEqual(sent, { status: 303, location: "https://example.com/subscribe?ref=hn&flock=success" })
+
+      const [kept] = yield* listSubmissions(project)
+      assert.deepStrictEqual(
+        { values: kept!.values, pageUrl: kept!.pageUrl },
+        {
+          values: { email: "ada@example.com", rating: 4.5, agree: true, newsletter: false },
+          pageUrl: "https://example.com/subscribe?ref=hn"
+        }
+      )
+    }))
+
+  it.effect("a plain HTML form post that is refused redirects back with an error marker naming the code and field, and nothing is kept", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* projectWithForm({
+        environments: ["dev"],
+        fields: [
+          { name: "email", type: "email", required: true },
+          { name: "rating", type: "number" },
+          { name: "agree", type: "checkbox" }
+        ]
+      })
+      const [production, dev] = project.environments
+      yield* h.client.environments.update({ params: { environmentId: dev!.id }, payload: { allowedOrigins: [] } })
+      const key = production!.key
+      const page = "https://example.com/subscribe?flock=success"
+      const refusals: ReadonlyArray<readonly [Effect.Effect<{ status: number; location: string | null }, never, Harness>, string]> = [
+        [post(key, { rating: "4" }, { referer: page }), "flock=error&flock_code=required&flock_field=email"],
+        [post(key, { email: "ada@example.com", rating: "lots" }, { referer: page }), "flock=error&flock_code=wrong_type&flock_field=rating"],
+        [post(key, { email: "ada@example.com", agree: "yes" }, { referer: page }), "flock=error&flock_code=wrong_type&flock_field=agree"],
+        [post(key, { email: "ada@example.com", nickname: "ada" }, { referer: page }), "flock=error&flock_code=unknown_field&flock_field=nickname"],
+        [post(key, { email: "ada@example.com" }, { referer: page, origin: "https://evil.example.net" }), "flock=error&flock_code=origin_not_allowed"],
+        [post(dev!.key, { email: "ada@example.com" }, { referer: page }), "flock=error&flock_code=origin_not_allowed"],
+        [post(key, { email: "ada@example.com" }, { referer: page, form: "nope" }), "flock=error&flock_code=form_not_found"]
+      ]
+      for (const [refused, marker] of refusals) {
+        assert.deepStrictEqual(yield* refused, { status: 303, location: `https://example.com/subscribe?${marker}` }, marker)
+      }
+      assert.strictEqual((yield* listSubmissions(project)).length, 0)
+      assert.strictEqual((yield* listSubmissions(project, 1)).length, 0)
+    }))
+
+  it.effect("a plain HTML form post without an Origin is refused, and with nowhere to go back to it is answered like the script", () =>
+    Effect.gen(function*() {
+      const project = yield* projectWithForm()
+      const key = project.environments[0]!.key
+      const withoutOrigin = yield* post(key, { email: "ada@example.com" }, { origin: null })
+      assert.deepStrictEqual(withoutOrigin, { status: 303, location: "https://example.com/subscribe?flock=error&flock_code=origin_not_allowed" })
+
+      const nowhere = yield* post(key, { reason: "hi" }, { referer: null })
+      assert.deepStrictEqual(nowhere, { status: 400, location: null })
+      const keptNowhere = yield* post(key, { email: "ada@example.com" }, { referer: null })
+      assert.deepStrictEqual(keptNowhere, { status: 200, location: null })
+      assert.deepStrictEqual((yield* listSubmissions(project)).map((s) => [s.values, s.pageUrl]), [[{ email: "ada@example.com" }, null]])
+    }))
+
+  it.effect("an owner sets where plain HTML form posts redirect, keeping the Referer as the page; a viewer can't", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* projectWithForm()
+      const projectId = project.id
+      const key = project.environments[0]!.key
+      const created = yield* h.client.forms.get({ params: { projectId, formName: "subscribers" } })
+      assert.strictEqual(created.redirectUrl, null)
+
+      const updated = yield* h.client.forms.update({
+        params: { projectId, formName: "subscribers" },
+        payload: { redirectUrl: "https://example.com/thanks?from=form" }
+      })
+      assert.strictEqual(updated.redirectUrl, "https://example.com/thanks?from=form")
+      assert.deepStrictEqual(yield* h.client.forms.get({ params: { projectId, formName: "subscribers" } }), updated)
+
+      const sent = yield* post(key, { email: "ada@example.com" }, { referer: "https://example.com/blog/hello" })
+      assert.deepStrictEqual(sent, { status: 303, location: "https://example.com/thanks?from=form&flock=success" })
+      const refused = yield* post(key, { reason: "hi" })
+      assert.deepStrictEqual(refused, { status: 303, location: "https://example.com/thanks?from=form&flock=error&flock_code=required&flock_field=email" })
+      assert.deepStrictEqual((yield* listSubmissions(project)).map((s) => s.pageUrl), ["https://example.com/blog/hello"])
+
+      // Sent raw: the typed client would refuse it before it reaches the server.
+      const notHttp = yield* Effect.promise(() =>
+        h.admin.fetch(`/api/projects/${projectId}/forms/subscribers`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ redirectUrl: "javascript:alert(1)" })
+        })
+      )
+      assert.strictEqual(notHttp.status, 400)
+
+      const viewer = yield* signedIn("vic@example.com")
+      yield* h.client.projects.addMember({ params: { projectId }, payload: { email: "vic@example.com", role: "viewer" } })
+      const byViewer = yield* viewer.client.forms.update({
+        params: { projectId, formName: "subscribers" },
+        payload: { redirectUrl: "https://example.com/elsewhere" }
+      }).pipe(Effect.flip)
+      assert.strictEqual(byViewer._tag, "ProjectOwnerRequired")
+
+      const cleared = yield* h.client.forms.update({ params: { projectId, formName: "subscribers" }, payload: { redirectUrl: null } })
+      assert.strictEqual(cleared.redirectUrl, null)
+      const back = yield* post(key, { email: "bob@example.com" })
+      assert.deepStrictEqual(back, { status: 303, location: "https://example.com/subscribe?flock=success" })
     }))
 })

@@ -21,6 +21,8 @@ import identifiedVisitors from "./0011_identified_visitors.ts"
 import displayNames from "./0012_display_names.ts"
 import forms from "./0013_forms.ts"
 import submissionVisitor from "./0014_submission_visitor.ts"
+import formVisibility from "./0015_form_visibility.ts"
+import formRedirectUrl from "./0016_form_redirect_url.ts"
 
 export const migrations = PgMigrator.fromRecord({
   "0001_init": init,
@@ -36,7 +38,9 @@ export const migrations = PgMigrator.fromRecord({
   "0011_identified_visitors": identifiedVisitors,
   "0012_display_names": displayNames,
   "0013_forms": forms,
-  "0014_submission_visitor": submissionVisitor
+  "0014_submission_visitor": submissionVisitor,
+  "0015_form_visibility": formVisibility,
+  "0016_form_redirect_url": formRedirectUrl
 })
 
 export const MigratorLive = PgMigrator.layer({ loader: migrations, table: "flock_migrations" }).pipe(

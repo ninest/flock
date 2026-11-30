@@ -13,6 +13,7 @@ import {
 import { Link } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 import { request } from "./api.ts"
+import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
 import { countryName, formatCount } from "./format.ts"
 import { type ProjectSearch, sharedSearch } from "./project-search.ts"
 import { formatStart } from "./sessions.tsx"
@@ -49,7 +50,7 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
     return (
       <div className="page">
         <p><Link to="/projects/$projectId" params={{ projectId }} search={{ ...back, tab: "forms" }}>← Forms</Link></p>
-        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} back={back} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
+        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} back={back} isOwner={isOwner} onChanged={reload} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
       </div>
     )
   }
@@ -160,14 +161,25 @@ const NewFormEditor = ({ projectId, onDone }: { projectId: ProjectId; onDone: ()
   )
 }
 
-/** One Form: its fields and its Submissions in the selected Environment. */
-const FormPage = ({ projectId, form, environment, timeZone, back }: {
+/** One Form: its fields, how to send to it, and its Submissions in the selected Environment. */
+const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onChanged }: {
   projectId: ProjectId
   form: Form
   environment: Environment
   timeZone: string
   back: ProjectSearch
-}) => (
+  isOwner: boolean
+  onChanged: () => void
+}) => {
+  const action = useAction()
+  const formName = form.name
+  const change = (call: Parameters<typeof request>[0]) =>
+    void action.run(async () => {
+      await request(call)
+      onChanged()
+    })
+  const isPublic = form.visibility === "public"
+  return (
   <>
     <div className="section-head">
       <h1>{form.label}</h1>
@@ -181,20 +193,118 @@ const FormPage = ({ projectId, form, environment, timeZone, back }: {
         Add your website's origin in <Link to="/projects/$projectId/settings" params={{ projectId }} search={environment.name === "production" ? {} : { env: environment.name }}>Project settings</Link>.
       </p>
     )}
-    <Rows columns={[{ label: "Field" }, { label: "Type", width: 100 }, { label: "Required", width: 80 }, { label: "Max length", width: 96, wide: true }]}>
+    <p>
+      {isOwner
+        ? (
+          <label>
+            Visibility{" "}
+            <select
+              value={form.visibility}
+              disabled={action.busy}
+              onChange={(e) => change((api) => api.forms.update({ params: { projectId, formName }, payload: { visibility: e.target.value as Form["visibility"] } }))}
+            >
+              <option value="private">Private: only Members read Submissions</option>
+              <option value="public">Public: anyone reads them through the read API</option>
+            </select>
+          </label>
+        )
+        : <>Visibility: {isPublic ? "public" : "private"}</>}
+    </p>
+    {isPublic && (
+      <p className="dim">
+        Sites read Submissions, without Private fields, from{" "}
+        <code>GET {location.origin}/api/forms/{environment.key}/{form.name}/submissions</code>. Add <code>?field=value</code> to filter.
+      </p>
+    )}
+    {action.alert}
+    <Rows columns={[{ label: "Field" }, { label: "Type", width: 100 }, { label: "Required", width: 80 }, { label: "Private", width: 72 }, { label: "Max length", width: 96, wide: true }]}>
       {form.fields.map((f) => (
         <div key={f.name} role="row" className="row">
           <span style={{ fontFamily: "var(--mono)" }}>{f.name}</span>
           <span>{typeLabel(f.type)}</span>
           <span>{f.required ? "Yes" : "No"}</span>
+          <span>
+            {isOwner
+              ? (
+                <input
+                  type="checkbox"
+                  aria-label={`${f.name} is a Private field`}
+                  title="A Private field's values are never shown by the read API"
+                  checked={f.private}
+                  disabled={action.busy}
+                  onChange={(e) =>
+                    change((api) => api.forms.updateField({ params: { projectId, formName, fieldName: f.name }, payload: { private: e.target.checked } }))}
+                />
+              )
+              : f.private ? "Yes" : "No"}
+          </span>
           <span {...wide}>{f.maxLength === null ? "–" : formatCount(f.maxLength)}</span>
         </div>
       ))}
     </Rows>
+    <h2>Sending</h2>
+    <p className="dim">From a page that loads the Flock script:</p>
+    <Snippet label="flock.submit snippet" text={scriptSnippet(form)} />
+    <p className="dim">Or a plain HTML form, which needs no JavaScript:</p>
+    <Snippet label="HTML form snippet" text={htmlSnippet(form, { origin: window.location.origin, key: environment.key })} />
+    <RedirectSetting key={form.redirectUrl ?? ""} projectId={projectId} form={form} isOwner={isOwner} onChange={onChanged} />
     <h2>Submissions</h2>
     <SubmissionRows key={`${environment.id}-${form.name}`} projectId={projectId} form={form} environment={environment} timeZone={timeZone} back={back} />
   </>
-)
+  )
+}
+
+const Snippet = ({ label, text }: { label: string; text: string }) => {
+  const [copied, setCopied] = useState(false)
+  const copy = () =>
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  return (
+    <div style={{ position: "relative" }}>
+      <pre className="snippet" aria-label={label}>{text}</pre>
+      <button type="button" className="link" onClick={copy} style={{ position: "absolute", top: 8, right: 8 }}>{copied ? "Copied" : "Copy"}</button>
+    </div>
+  )
+}
+
+/**
+ * Where a plain HTML form lands after posting. The page gets `flock=success`, or `flock=error`
+ * with `flock_code` and `flock_field`, in its query string.
+ */
+const RedirectSetting = ({ projectId, form, isOwner, onChange }: { projectId: ProjectId; form: Form; isOwner: boolean; onChange: () => void }) => {
+  const action = useAction()
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const value = String(new FormData(event.currentTarget).get("redirectUrl")).trim()
+    void action.run(async () => {
+      await request((api) =>
+        api.forms.update({ params: { projectId, formName: form.name }, payload: { redirectUrl: value === "" ? null : value } })
+      )
+      onChange()
+    })
+  }
+  const hint = (
+    <p className="dim">
+      After a plain HTML post the visitor lands here, with <code>flock=success</code> or <code>flock=error&amp;flock_code=…&amp;flock_field=…</code> added to the URL.
+    </p>
+  )
+  if (!isOwner) {
+    return <>{hint}<p>Redirects to: {form.redirectUrl ?? "the page the form is on"}</p></>
+  }
+  return (
+    <form onSubmit={save} className="form">
+      <label className="field">
+        Redirect URL (empty: back to the page the form is on)
+        <input name="redirectUrl" type="url" defaultValue={form.redirectUrl ?? ""} placeholder="https://example.com/thanks" />
+      </label>
+      {hint}
+      {action.alert}
+      <div className="actions"><button type="submit" className="btn" disabled={action.busy}>Save</button></div>
+    </form>
+  )
+}
 
 /** A Submission value as text: strings as they are, everything else as JSON. */
 const showValue = (value: unknown) => value === undefined ? "" : typeof value === "string" ? value : JSON.stringify(value)
