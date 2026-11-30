@@ -533,4 +533,27 @@ layer(Harness.layer({ geoIp: { "203.0.113.7": "DE" } }))("Forms", (it) => {
       const back = yield* post(key, { email: "bob@example.com" })
       assert.deepStrictEqual(back, { status: 303, location: "https://example.com/subscribe?flock=success" })
     }))
+
+  it.effect("a plain HTML form post refused for its Origin or for sending too many goes to the Form's redirect URL too; to an unknown Form it goes back to the Referer", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* projectWithForm()
+      const key = project.environments[0]!.key
+      yield* h.client.forms.update({
+        params: { projectId: project.id, formName: "subscribers" },
+        payload: { redirectUrl: "https://example.com/thanks" }
+      })
+
+      const fromElsewhere = yield* post(key, { email: "ada@example.com" }, { origin: "https://evil.example.net" })
+      assert.deepStrictEqual(fromElsewhere, { status: 303, location: "https://example.com/thanks?flock=error&flock_code=origin_not_allowed" })
+      const withoutOrigin = yield* post(key, { email: "ada@example.com" }, { origin: null })
+      assert.deepStrictEqual(withoutOrigin, { status: 303, location: "https://example.com/thanks?flock=error&flock_code=origin_not_allowed" })
+
+      for (let n = 0; n < 10; n++) yield* post(key, { email: `n${n}@example.com` }, { ip: "198.51.100.77" })
+      const flooding = yield* post(key, { email: "ada@example.com" }, { ip: "198.51.100.77" })
+      assert.deepStrictEqual(flooding, { status: 303, location: "https://example.com/thanks?flock=error&flock_code=too_many_submissions" })
+
+      const unknownForm = yield* post(key, { email: "ada@example.com" }, { form: "nope" })
+      assert.deepStrictEqual(unknownForm, { status: 303, location: "https://example.com/subscribe?flock=error&flock_code=form_not_found" })
+    }))
 })

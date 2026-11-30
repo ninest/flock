@@ -263,12 +263,11 @@ export class Submissions extends Context.Service<Submissions, {
         isBot(request.userAgent ?? undefined) || (honeypot !== undefined && honeypot.trim() !== "")
 
       /**
-       * The Environment of `key`, if it accepts Submissions from the request's Origin (ADR 0006) and
-       * the request's IP hasn't sent it more than SUBMIT_RATE_LIMIT this minute.
+       * Succeeds if `environment` accepts Submissions from the request's Origin (ADR 0006) and the
+       * request's IP hasn't sent it more than SUBMIT_RATE_LIMIT this minute.
        */
-      const admit = (key: string, request: RequestContext) =>
+      const admit = (environment: Environment, request: RequestContext) =>
         Effect.gen(function*() {
-          const environment = yield* environmentByKey(key)
           // Unlike Events, a missing Origin or an empty allowlist accepts nothing (ADR 0006).
           if (environment.allowedOrigins.length === 0) {
             return yield* new OriginNotAllowed({
@@ -286,7 +285,6 @@ export class Submissions extends Context.Service<Submissions, {
           if (!rateLimit.take(`${environment.id} ${request.ip ?? ""}`, yield* Clock.currentTimeMillis)) {
             return yield* new TooManySubmissions({ message: "Too many Submissions from this address. Try again in a minute." })
           }
-          return environment
         })
 
       /** Validates `values` and keeps them, linked to the sender when the script sent a persistent Visitor ID. */
@@ -332,7 +330,8 @@ export class Submissions extends Context.Service<Submissions, {
         payload: SubmitPayload,
         request: RequestContext
       ) {
-        const environment = yield* admit(key, request)
+        const environment = yield* environmentByKey(key)
+        yield* admit(environment, request)
         if (unwanted(request, payload[HONEYPOT_FIELD])) return dropped()
         const form = yield* forms.byName(environment.projectId, formName)
         return yield* store(environment, form, payload.values, payload.pageUrl ?? null, payload.distinctId, request)
@@ -346,9 +345,13 @@ export class Submissions extends Context.Service<Submissions, {
       ) {
         let redirectUrl: string | null = null
         const result = yield* Effect.gen(function*() {
-          const environment = yield* admit(key, request)
-          const form = yield* forms.byName(environment.projectId, formName)
-          redirectUrl = form.redirectUrl
+          const environment = yield* environmentByKey(key)
+          // Looked up before admitting, so a refused post also goes to the Form's redirect URL;
+          // an unknown Form is still reported after the Origin and rate limit, as `send` does.
+          const found = yield* forms.byName(environment.projectId, formName).pipe(Effect.result)
+          if (Result.isSuccess(found)) redirectUrl = found.success.redirectUrl
+          yield* admit(environment, request)
+          const form = yield* Effect.fromResult(found)
           if (unwanted(request, post[HONEYPOT_FIELD])) return dropped()
           return yield* store(environment, form, fromFormPost(currentFields(form.fields), post), request.referer, undefined, request)
         }).pipe(Effect.result)
