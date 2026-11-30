@@ -19,6 +19,7 @@ import {
   type MemberId,
   type Moderate,
   type PendingCounts,
+  type ProjectId,
   ProjectOwnerRequired,
   PUBLIC_PAGE_SIZE,
   type PublicSubmissionList,
@@ -60,7 +61,7 @@ const VISIBLE: SubmissionStatus = "visible"
 /** The Environment a key belongs to, as Submissions need it. */
 interface Environment {
   readonly id: string
-  readonly projectId: string
+  readonly projectId: ProjectId
   readonly allowedOrigins: ReadonlyArray<string>
   readonly trackingMode: string
 }

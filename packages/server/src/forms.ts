@@ -125,7 +125,7 @@ export class Forms extends Context.Service<Forms, {
     changes: FieldChanges
   ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound | FormInvalid>
   /** A Project's Form by URL name, without an access check (the caller has made one). */
-  readonly byName: (project: ProjectId | string, name: string) => Effect.Effect<Form, FormNotFound>
+  readonly byName: (project: ProjectId, name: string) => Effect.Effect<Form, FormNotFound>
 }>()("flock/Forms") {
   static readonly layer = Layer.effect(
     Forms,
@@ -139,95 +139,99 @@ export class Forms extends Context.Service<Forms, {
           Effect.orDie
         )
 
-      const byName = (project: ProjectId | string, name: string) =>
+      const byName = (project: ProjectId, name: string) =>
         select(sql`project_id = ${project} AND name = ${name}`).pipe(
           Effect.flatMap(([form]) => form ? Effect.succeed(form) : Effect.fail(new FormNotFound({ name })))
         )
 
-      return Forms.of({
-        create: (member, project, input) =>
+      const create = Effect.fn("Forms.create")(function*(member: MemberId, project: ProjectId, input: NewForm) {
+        yield* projects.ownProject(member, project)
+        const fields = yield* checkFields(input.fields)
+        const now = yield* DateTime.now
+        const inserted = yield* sql`
+          INSERT INTO form ${
+          sql.insert({
+            id: makeId("form"),
+            projectId: project,
+            name: input.name,
+            label: input.label,
+            visibility: input.visibility ?? "private",
+            moderation: input.moderation ?? "hold",
+            fields: sql.json(fields),
+            createdAt: DateTime.toDateUtc(now)
+          })
+        }
+          ON CONFLICT (project_id, name) DO NOTHING RETURNING id`.pipe(Effect.orDie)
+        if (inserted.length === 0) return yield* new FormNameTaken({ name: input.name })
+        return yield* byName(project, input.name).pipe(Effect.orDie)
+      })
+
+      const update = Effect.fn("Forms.update")(function*(member: MemberId, project: ProjectId, name: string, changes: FormChanges) {
+        yield* projects.ownProject(member, project)
+        const form = yield* byName(project, name)
+        if (changes.name !== undefined && changes.name !== form.name) {
+          return yield* new FormInvalid({ field: null, message: "A Form's URL name can't change: sites send to it" })
+        }
+        const set = {
+          ...(changes.label === undefined ? {} : { label: changes.label }),
+          ...(changes.visibility === undefined ? {} : { visibility: changes.visibility }),
+          ...(changes.moderation === undefined ? {} : { moderation: changes.moderation }),
+          ...(changes.redirectUrl === undefined ? {} : { redirectUrl: changes.redirectUrl })
+        }
+        if (Object.keys(set).length > 0) yield* sql`UPDATE form SET ${sql.update(set)} WHERE id = ${form.id}`.pipe(Effect.orDie)
+        return yield* byName(project, name)
+      })
+
+      const remove = Effect.fn("Forms.delete")(function*(member: MemberId, project: ProjectId, name: string) {
+        yield* projects.ownProject(member, project)
+        const form = yield* byName(project, name)
+        // Its Submissions go with it (ON DELETE CASCADE).
+        yield* sql`DELETE FROM form WHERE id = ${form.id}`.pipe(Effect.orDie)
+      })
+
+      /** An owner's change to a Form's fields: `change` gives the new list from the Form as stored. */
+      const changeFields = (
+        member: MemberId,
+        project: ProjectId,
+        name: string,
+        change: (form: Form) => Effect.Effect<ReadonlyArray<FormField>, FormInvalid>
+      ) =>
+        Effect.gen(function*() {
+          yield* projects.ownProject(member, project)
+          const form = yield* byName(project, name)
+          const fields = yield* change(form)
+          yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
+          return yield* byName(project, name)
+        })
+
+      /** The Form's fields with the one named `name` replaced by `field`. */
+      const replaceField = (form: Form, name: string, field: FormField) =>
+        form.fields.map((existing) => existing.name === name ? field : existing)
+
+      const addField = Effect.fn("Forms.addField")(function*(member: MemberId, project: ProjectId, name: string, field: NewFormField) {
+        return yield* changeFields(member, project, name, (form) =>
           Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const fields = yield* checkFields(input.fields)
-            const now = yield* DateTime.now
-            const inserted = yield* sql`
-              INSERT INTO form ${
-              sql.insert({
-                id: makeId("form"),
-                projectId: project,
-                name: input.name,
-                label: input.label,
-                visibility: input.visibility ?? "private",
-                moderation: input.moderation ?? "hold",
-                fields: sql.json(fields),
-                createdAt: DateTime.toDateUtc(now)
-              })
-            }
-              ON CONFLICT (project_id, name) DO NOTHING RETURNING id`.pipe(Effect.orDie)
-            if (inserted.length === 0) return yield* new FormNameTaken({ name: input.name })
-            return yield* byName(project, input.name).pipe(Effect.orDie)
-          }),
-
-        list: (member, project) => projects.get(member, project).pipe(Effect.andThen(select(sql`project_id = ${project}`))),
-
-        get: (member, project, name) => projects.get(member, project).pipe(Effect.andThen(byName(project, name))),
-
-        update: (member, project, name, changes) =>
-          Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const form = yield* byName(project, name)
-            if (changes.name !== undefined && changes.name !== form.name) {
-              return yield* new FormInvalid({ field: null, message: "A Form's URL name can't change: sites send to it" })
-            }
-            if (changes.label !== undefined) {
-              yield* sql`UPDATE form SET label = ${changes.label} WHERE id = ${form.id}`.pipe(Effect.orDie)
-            }
-            if (changes.visibility !== undefined) {
-              yield* sql`UPDATE form SET visibility = ${changes.visibility} WHERE id = ${form.id}`.pipe(Effect.orDie)
-            }
-            if (changes.moderation !== undefined) {
-              yield* sql`UPDATE form SET moderation = ${changes.moderation} WHERE id = ${form.id}`.pipe(Effect.orDie)
-            }
-            if (changes.redirectUrl !== undefined) {
-              yield* sql`UPDATE form SET redirect_url = ${changes.redirectUrl} WHERE id = ${form.id}`.pipe(Effect.orDie)
-            }
-            return yield* byName(project, name)
-          }),
-
-        delete: (member, project, name) =>
-          Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const form = yield* byName(project, name)
-            // Its Submissions go with it (ON DELETE CASCADE).
-            yield* sql`DELETE FROM form WHERE id = ${form.id}`.pipe(Effect.orDie)
-          }),
-
-        addField: (member, project, name, field) =>
-          Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const form = yield* byName(project, name)
             if (form.fields.some((existing) => existing.name === field.name)) {
               return yield* new FormInvalid({ field: field.name, message: `The Form already has or had a field "${field.name}"` })
             }
-            const fields = [...form.fields, ...yield* checkFields([field])]
-            yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
-            return yield* byName(project, name)
-          }),
+            return [...form.fields, ...yield* checkFields([field])]
+          }))
+      })
 
-        removeField: (member, project, name, fieldName) =>
-          Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const form = yield* byName(project, name)
-            yield* currentField(form, fieldName)
-            const fields = form.fields.map((field) => field.name === fieldName ? { ...field, removed: true } : field)
-            yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
-            return yield* byName(project, name)
-          }),
+      const removeField = Effect.fn("Forms.removeField")(function*(member: MemberId, project: ProjectId, name: string, fieldName: string) {
+        return yield* changeFields(member, project, name, (form) =>
+          currentField(form, fieldName).pipe(Effect.map((field) => replaceField(form, fieldName, { ...field, removed: true }))))
+      })
 
-        updateField: (member, project, name, fieldName, changes) =>
+      const updateField = Effect.fn("Forms.updateField")(function*(
+        member: MemberId,
+        project: ProjectId,
+        name: string,
+        fieldName: string,
+        changes: FieldChanges
+      ) {
+        return yield* changeFields(member, project, name, (form) =>
           Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const form = yield* byName(project, name)
             const current = yield* currentField(form, fieldName)
             if (changes.type !== undefined && changes.type !== current.type) {
               return yield* new FormInvalid({
@@ -235,16 +239,23 @@ export class Forms extends Context.Service<Forms, {
                 message: `A field's type can't change: remove "${fieldName}" and add a new field instead`
               })
             }
-            const changed: FormField = {
+            return replaceField(form, fieldName, {
               ...current,
               required: changes.required ?? current.required,
               private: changes.private ?? current.private
-            }
-            const fields = form.fields.map((field) => field.name === fieldName ? changed : field)
-            yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
-            return yield* byName(project, name)
-          }),
+            })
+          }))
+      })
 
+      return Forms.of({
+        create,
+        list: (member, project) => projects.get(member, project).pipe(Effect.andThen(select(sql`project_id = ${project}`))),
+        get: (member, project, name) => projects.get(member, project).pipe(Effect.andThen(byName(project, name))),
+        update,
+        delete: remove,
+        addField,
+        removeField,
+        updateField,
         byName
       })
     })
