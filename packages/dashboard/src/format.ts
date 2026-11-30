@@ -64,3 +64,9 @@ export const countryName = (code: string) => {
 
 /** `mobile` as `Mobile`. */
 export const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slice(1)
+
+/** How long until a moment, roughly: `17h`, `45m`, or `1m` for anything under a minute. */
+export const formatTimeLeft = (ms: number) => {
+  const minutes = Math.max(1, Math.floor(ms / 60_000))
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h` : `${minutes}m`
+}

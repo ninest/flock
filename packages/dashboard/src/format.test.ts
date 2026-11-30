@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { barWidth, formatClock, formatDuration, formatFrom, formatPercent, formatShare } from "./format.ts"
+import { barWidth, formatClock, formatDuration, formatFrom, formatPercent, formatShare, formatTimeLeft } from "./format.ts"
 
 describe("formatDuration", () => {
   it("shows seconds under a minute", () => expect(formatDuration(42.4)).toBe("42s"))
@@ -42,5 +42,14 @@ describe("formatFrom", () => {
     expect(formatFrom(null, ["fnf"])).toBe("Direct (fnf)")
     expect(formatFrom("mail.google.com", ["newsletter", "email", "launch"])).toBe("mail.google.com (newsletter, email, launch)")
     expect(formatFrom(null, [null, null, "launch"])).toBe("Direct (launch)")
+  })
+})
+
+describe("formatTimeLeft", () => {
+  it("rounds down to whole hours, then minutes, never below a minute", () => {
+    expect(formatTimeLeft(17.9 * 3_600_000)).toBe("17h")
+    expect(formatTimeLeft(60 * 60_000)).toBe("1h")
+    expect(formatTimeLeft(59.5 * 60_000)).toBe("59m")
+    expect(formatTimeLeft(10_000)).toBe("1m")
   })
 })

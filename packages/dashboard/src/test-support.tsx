@@ -70,10 +70,12 @@ export const never = () => new Promise<Response>(() => {})
  * stub serves every test: each test sets `respond` to answer its requests.
  */
 export const stubApi = () => {
-  const api: { respond: (url: URL) => Response | Promise<Response> } = { respond: never }
+  const api: { respond: (url: URL, request: { method: string }) => Response | Promise<Response> } = { respond: never }
   beforeAll(() => {
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
-      api.respond(new URL(input instanceof Request ? input.url : String(input), "http://localhost")))
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
+      api.respond(new URL(input instanceof Request ? input.url : String(input), "http://localhost"), {
+        method: (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+      }))
   })
   afterAll(() => {
     vi.unstubAllGlobals()

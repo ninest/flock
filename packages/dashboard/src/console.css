@@ -261,6 +261,7 @@ a.row:hover, button.row:hover { background: var(--hover); }
 .inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .snippet { margin: 0; padding: 12px 14px; border-radius: 8px; background: #0c0c0c; border: 1px solid var(--line); font: 13px var(--mono); overflow-x: auto; white-space: pre; }
+.snippet.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .key { font: 15px var(--mono); overflow-wrap: anywhere; }
 .warning { padding: 10px 14px; border-radius: 8px; background: rgba(240, 184, 74, .1); color: var(--warn); font-size: 14px; }
 .people > li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }

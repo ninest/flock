@@ -1,5 +1,5 @@
-// A Project's settings page: the current Environment's key, snippet and allowed origins, adding an
-// Environment, the Project's name, time zone and Tracking mode, deletion, its Annotations, and
+// A Project's settings page: the current Environment's key, snippet and allowed origins, the setup
+// prompt for coding agents, adding an Environment, the Project's name, time zone and Tracking mode, deletion, its Annotations, and
 // sharing. Viewers see only the Annotations and who the Project is shared with; the controls they
 // can't use are hidden.
 import {
@@ -18,6 +18,7 @@ import { currentMember } from "./auth.ts"
 import { AnnotationList } from "./chart-annotations.tsx"
 import { useProject } from "./projects.tsx"
 import { type ProjectSearch, sharedSearch } from "./project-search.ts"
+import { SetupPrompt } from "./setup-prompt.tsx"
 import { environmentOf, Shell } from "./shell.tsx"
 import { Notice, useAction } from "./ui.tsx"
 import { usePoll } from "./use-poll.ts"
@@ -60,6 +61,7 @@ export const SettingsPage = ({ projectId, search }: { projectId: ProjectId; sear
                   await reload()
                 }}
               />
+              <SetupPrompt project={project} />
               <AddEnvironment project={project} onAdded={async (name) => {
                 await reload()
                 await selectEnvironment(name)
