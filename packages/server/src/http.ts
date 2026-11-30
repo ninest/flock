@@ -2,13 +2,15 @@
 import { PgClient } from "@effect/sql-pg"
 import { CurrentMember, FlockApi, Forbidden, InviteNotFound, MemberNotFound } from "@flock/shared"
 import { Effect, Layer, Option } from "effect"
-import { HttpRouter, type HttpServerRequest, HttpServerResponse, HttpStaticServer } from "effect/http"
+import { HttpRouter, HttpServerRequest, HttpServerResponse, HttpStaticServer } from "effect/http"
 import { HttpApiBuilder, HttpApiMiddleware, HttpApiScalar } from "effect/http-api"
 import { Access, AuthConfig } from "./access.ts"
 import { Annotations } from "./annotations.ts"
+import { baseUrl } from "./base-url.ts"
 import { clientIp, type TrustedProxies } from "./client-ip.ts"
 import { AuthRoutes, currentMember, MemberAuthLive } from "./auth.ts"
 import type { RequestContext } from "./enrichment.ts"
+import { renderGuide } from "./guide.ts"
 import { Ingest } from "./ingest.ts"
 import { Projects } from "./projects.ts"
 import { Queries } from "./queries.ts"
@@ -197,6 +199,23 @@ const ScriptRoute = (scriptFile: string) =>
     }).pipe(Effect.orDie)
   )
 
+/** The Integration guide, public Markdown for coding agents. */
+const GuideRoutes = (trusted: TrustedProxies) =>
+  Layer.unwrap(Effect.gen(function*() {
+    const { publicUrl } = yield* AuthConfig
+    return HttpRouter.add(
+      "GET",
+      "/docs",
+      Effect.gen(function*() {
+        const request = yield* HttpServerRequest.HttpServerRequest
+        return HttpServerResponse.text(renderGuide({ baseUrl: baseUrl(request, publicUrl, trusted) }), {
+          contentType: "text/markdown; charset=utf-8",
+          headers: { "cache-control": "no-store" }
+        })
+      })
+    )
+  }))
+
 /**
  * Responses carry `Access-Control-Allow-Origin: *` without credentials, so any site
  * can send Events, while cookie-authenticated responses stay unreadable cross-origin.
@@ -213,4 +232,12 @@ export interface AppRoutesOptions {
 }
 
 export const AppRoutes = (options: AppRoutesOptions) =>
-  Layer.mergeAll(ApiRoutes(options.trustedProxies), AuthRoutes, DocsRoute, ScriptRoute(options.scriptFile), StaticRoutes(options.publicDir), Cors)
+  Layer.mergeAll(
+    ApiRoutes(options.trustedProxies),
+    AuthRoutes,
+    DocsRoute,
+    GuideRoutes(options.trustedProxies),
+    ScriptRoute(options.scriptFile),
+    StaticRoutes(options.publicDir),
+    Cors
+  )

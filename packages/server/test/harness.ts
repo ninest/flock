@@ -70,6 +70,11 @@ export interface HarnessOptions {
   readonly adminEmail?: string
   /** FLOCK_ADMIN_PASSWORD: boot ensures the FLOCK_ADMIN_EMAIL Instance admin exists with it. */
   readonly adminPassword?: string
+  /**
+   * FLOCK_PUBLIC_URL (default `BASE_URL`, the origin requests are sent to). When it differs,
+   * `BASE_URL` is still trusted for sign-in, like the dev dashboard behind a proxy.
+   */
+  readonly publicUrl?: string
   /** Leave FLOCK_PUBLIC_URL and BETTER_AUTH_SECRET unset, like a fresh self-hosted Instance. */
   readonly zeroConfig?: boolean
   /** Configure the stub OIDC issuer; `trustEmails` is FLOCK_OIDC_TRUST_EMAILS. */
@@ -262,8 +267,8 @@ export class Harness extends Context.Service<Harness, {
           (stub) => Effect.promise(() => stub.close())
         )
         const settings: AuthConfig["Service"] = {
-          publicUrl: options.zeroConfig ? Option.none() : Option.some(BASE_URL),
-          trustedOrigins: [],
+          publicUrl: options.zeroConfig ? Option.none() : Option.some(options.publicUrl ?? BASE_URL),
+          trustedOrigins: options.publicUrl === undefined ? [] : [BASE_URL],
           secret: options.zeroConfig ? Option.none() : Option.some(Redacted.make("test-secret-test-secret-test-secret-0123")),
           adminEmail: Option.some(options.adminEmail ?? "owner@flock.test"),
           adminPassword: Option.map(Option.fromNullishOr(options.adminPassword), Redacted.make),
