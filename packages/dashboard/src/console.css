@@ -65,6 +65,8 @@ label.field > input, label.field > select, label.field > textarea { color: var(-
 .tabs a:hover { color: var(--ink); }
 .tabs a[aria-current="page"] { background: var(--raised); color: var(--ink); }
 .tabs em { font: 14px var(--mono); font-style: normal; margin-left: 8px; color: var(--good); }
+.tabs em.pending, .pending-count { color: var(--warn); }
+.pending-count { font-family: var(--mono); }
 .seg { display: flex; gap: 4px; }
 .seg button { padding: 7px 14px; border-radius: 8px; color: var(--muted); font-weight: 500; font-size: 14px; white-space: nowrap; }
 .seg button:hover { color: var(--ink); }
@@ -324,3 +326,9 @@ a.row:hover, button.row:hover { background: var(--hover); }
   .properties { padding-left: 0; }
   .new-events { bottom: calc(80px + env(safe-area-inset-bottom)); }
 }
+
+/* The Forms tab: a Submission's values, one field per line. */
+.submission-values { margin: 0; display: grid; gap: 2px; min-width: 0; }
+.submission-values > div { display: flex; gap: 8px; min-width: 0; }
+.submission-values dt { color: var(--muted); font-family: var(--mono); flex: none; }
+.submission-values dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }

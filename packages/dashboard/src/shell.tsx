@@ -119,7 +119,7 @@ const EnvironmentSwitcher = ({ section, chrome }: { section: Section; chrome: Pr
     const search = withQuery(name === PRODUCTION ? {} : { env: name }, reportQuery(chrome.search))
     if (section === "settings") return navigate({ to: "/projects/$projectId/settings", params: { projectId }, search })
     // A Session belongs to one Environment, so switching leaves the Session page for the Dashboard.
-    const tab = section === "live" || section === "events" || section === "visitors" ? { tab: section } : {}
+    const tab = section === "live" || section === "events" || section === "visitors" ? { tab: section } : section === "forms" ? { tab: section, ...(chrome.search.form ? { form: chrome.search.form } : {}) } : {}
     return navigate({ to: "/projects/$projectId", params: { projectId }, search: { ...search, ...tab } })
   }
   return (
@@ -133,7 +133,7 @@ const EnvironmentSwitcher = ({ section, chrome }: { section: Section; chrome: Pr
   )
 }
 
-/** Dashboard, Live (with how many Visitors are here now), Events, and Visitors in persistent Tracking mode. */
+/** Dashboard, Live (with how many Visitors are here now), Events, Visitors in persistent Tracking mode, and Forms. */
 const Tabs = ({ section, chrome, environment }: { section: Section; chrome: ProjectChrome; environment: Environment }) => {
   const filters = chrome.search.filters
   const { data: live } = usePoll(
@@ -141,6 +141,12 @@ const Tabs = ({ section, chrome, environment }: { section: Section; chrome: Proj
     [environment.id, JSON.stringify(filters ?? [])],
     10_000
   )
+  const { data: pendingCounts } = usePoll(
+    () => request((api) => api.forms.pending({ params: { environmentId: environment.id } })),
+    [environment.id],
+    30_000
+  )
+  const held = Object.values(pendingCounts ?? {}).reduce((sum, n) => sum + n, 0)
   const base = sharedSearch(chrome.search)
   // Only the tab itself is current, not a page under it such as a Session.
   const exact = { exact: true }
@@ -162,6 +168,14 @@ const Tabs = ({ section, chrome, environment }: { section: Section; chrome: Proj
           Visitors
         </Link>
       )}
+      <Link to="/projects/$projectId" params={params} activeOptions={exact} search={{ ...base, tab: "forms" }} aria-current={section === "forms" ? "page" : undefined}>
+        Forms
+        {held > 0 && (
+          <em className="pending" data-testid="pending-submissions" title={`${formatCount(held)} ${held === 1 ? "Submission" : "Submissions"} awaiting approval`}>
+            {formatCount(held)}
+          </em>
+        )}
+      </Link>
     </nav>
   )
 }

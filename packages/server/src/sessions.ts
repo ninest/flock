@@ -51,6 +51,10 @@ export class Sessions extends Context.Service<Sessions, {
         if (open) {
           const absorbed = bridged.map((session) => session.id)
           // The Sessions on either side of `at` are disjoint, so the earliest keeps its start.
+          // Submissions linked to an absorbed Session move with it (deleting it would unlink them).
+          if (Arr.isArrayNonEmpty(absorbed)) {
+            yield* sql`UPDATE submission SET session_id = ${open.id} WHERE session_id IN ${sql.in(absorbed)}`
+          }
           const [end] = Arr.isArrayNonEmpty(absorbed)
             ? yield* sql<{ lastSeenAt: Date }>`
               WITH gone AS (DELETE FROM session WHERE id IN ${sql.in(absorbed)} RETURNING last_seen_at)

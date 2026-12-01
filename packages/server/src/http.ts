@@ -1,11 +1,13 @@
 // HTTP: the FlockApi handlers, the dashboard and the script as static files.
 import { PgClient } from "@effect/sql-pg"
-import { CurrentMember, FlockApi, Forbidden, InviteNotFound, MemberNotFound } from "@flock/shared"
-import { Effect, Layer, Option } from "effect"
+import { CurrentMember, FlockApi, Forbidden, InviteNotFound, MemberNotFound, SubmitFormPost } from "@flock/shared"
+import { Effect, Layer, Option, Schema } from "effect"
 import { HttpRouter, type HttpServerRequest, HttpServerResponse, HttpStaticServer } from "effect/http"
 import { HttpApiBuilder, HttpApiMiddleware, HttpApiScalar } from "effect/http-api"
 import { Access, AuthConfig } from "./access.ts"
 import { Annotations } from "./annotations.ts"
+import { Forms } from "./forms.ts"
+import { Submissions } from "./submissions.ts"
 import { clientIp, type TrustedProxies } from "./client-ip.ts"
 import { AuthRoutes, currentMember, MemberAuthLive } from "./auth.ts"
 import type { RequestContext } from "./enrichment.ts"
@@ -134,6 +136,75 @@ const AnnotationsHandlers = HttpApiBuilder.group(FlockApi, "annotations", Effect
       CurrentMember.use(({ id }) => annotations.delete(id, params.projectId, params.annotationId)))
 }))
 
+const FormsHandlers = HttpApiBuilder.group(FlockApi, "forms", Effect.fn(function*(handlers) {
+  const forms = yield* Forms
+  const submissions = yield* Submissions
+  return handlers
+    .handle("list", ({ params }) => CurrentMember.use(({ id }) => forms.list(id, params.projectId)))
+    .handle("get", ({ params }) => CurrentMember.use(({ id }) => forms.get(id, params.projectId, params.formName)))
+    .handle("create", ({ params, payload }) => CurrentMember.use(({ id }) => forms.create(id, params.projectId, payload)))
+    .handle("update", ({ params, payload }) =>
+      CurrentMember.use(({ id }) => forms.update(id, params.projectId, params.formName, payload)))
+    .handle("delete", ({ params }) => CurrentMember.use(({ id }) => forms.delete(id, params.projectId, params.formName)))
+    .handle("addField", ({ params, payload }) =>
+      CurrentMember.use(({ id }) => forms.addField(id, params.projectId, params.formName, payload)))
+    .handle("removeField", ({ params }) =>
+      CurrentMember.use(({ id }) => forms.removeField(id, params.projectId, params.formName, params.fieldName)))
+    .handle("updateField", ({ params, payload }) =>
+      CurrentMember.use(({ id }) => forms.updateField(id, params.projectId, params.formName, params.fieldName, payload)))
+    .handle("submissions", ({ params, query }) =>
+      CurrentMember.use(({ id }) => submissions.list(id, params.environmentId, params.formName, query)))
+    .handle("export", ({ params }) =>
+      CurrentMember.use(({ id }) => submissions.exportCsv(id, params.environmentId, params.formName)).pipe(
+        Effect.map(({ filename, csv }) =>
+          HttpServerResponse.text(csv, {
+            contentType: "text/csv; charset=utf-8",
+            headers: { "content-disposition": `attachment; filename="${filename.replaceAll('"', "")}"` }
+          })
+        )
+      ))
+    .handle("moderate", ({ params, payload }) =>
+      CurrentMember.use(({ id }) => submissions.moderate(id, params.environmentId, params.formName, payload)))
+    .handle("submissionCounts", ({ params }) => CurrentMember.use(({ id }) => submissions.counts(id, params.environmentId)))
+    .handle("pending", ({ params }) => CurrentMember.use(({ id }) => submissions.pending(id, params.environmentId)))
+}))
+
+const isFormPost = Schema.is(SubmitFormPost)
+
+const SubmitHandlers = (trusted: TrustedProxies) =>
+  HttpApiBuilder.group(FlockApi, "submit", Effect.fn(function*(handlers) {
+    const submissions = yield* Submissions
+    return handlers
+      .handle("send", ({ params, payload, request }) => {
+        const context = requestContext(request, trusted)
+        // Only a form-encoded body decodes to all strings: the script's JSON always has `values` as an object.
+        if (isFormPost(payload)) {
+          // A plain HTML <form> post: answered with a redirect back to the site.
+          return submissions.sendFormPost(params.key, params.formName, payload, { ...context, referer: request.headers["referer"] ?? null }).pipe(
+            Effect.map((sent) => "location" in sent ? HttpServerResponse.redirect(sent.location, { status: 303 }) : sent)
+          )
+        }
+        return submissions.send(params.key, params.formName, payload, context)
+      })
+      .handle("read", ({ params, query, request }) =>
+        submissions.read(params.key, params.formName, {
+          cursor: query._cursor,
+          limit: query._limit,
+          filters: readFilters(request.url)
+        }))
+  }))
+
+/** The read API's filters: every query parameter not starting with `_`, by name. */
+const readFilters = (url: string) => {
+  const filters: Record<string, string | Array<string>> = {}
+  for (const [name, value] of new URL(url, "http://flock").searchParams) {
+    if (name.startsWith("_")) continue
+    const seen = filters[name]
+    filters[name] = seen === undefined ? value : [...(typeof seen === "string" ? [seen] : seen), value]
+  }
+  return filters
+}
+
 const SignInHandlers = HttpApiBuilder.group(FlockApi, "signIn", Effect.fn(function*(handlers) {
   const { oidc, passwordSignIn } = yield* AuthConfig
   const options = { password: passwordSignIn, oidc: Option.match(oidc, { onNone: () => null, onSome: ({ name }) => ({ name }) }) }
@@ -176,7 +247,7 @@ const InstanceHandlers = HttpApiBuilder.group(FlockApi, "instance", Effect.fn(fu
 }))
 
 const ApiRoutes = (trusted: TrustedProxies) => HttpApiBuilder.layer(FlockApi, { openapiPath: "/api/openapi.json" }).pipe(
-  Layer.provide([HealthHandlers, IngestHandlers(trusted), ProjectsHandlers, EnvironmentsHandlers, ReportsHandlers, CustomEventsHandlers, VisitorsHandlers, AnnotationsHandlers, SignInHandlers, MembersHandlers, InstanceHandlers]),
+  Layer.provide([HealthHandlers, IngestHandlers(trusted), ProjectsHandlers, EnvironmentsHandlers, ReportsHandlers, CustomEventsHandlers, VisitorsHandlers, AnnotationsHandlers, FormsHandlers, SubmitHandlers(trusted), SignInHandlers, MembersHandlers, InstanceHandlers]),
   Layer.provide(MemberAuthLive),
   Layer.provide(HttpApiMiddleware.layerProblemDetails({ includeDetails: true }))
 )
