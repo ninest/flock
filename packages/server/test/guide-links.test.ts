@@ -3,7 +3,7 @@
 import { assert, layer } from "@effect/vitest"
 import { DateTime, Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { Harness } from "./harness.ts"
+import { Harness, SITE, submit } from "./harness.ts"
 
 const BASE = "https://flock.example.com"
 
@@ -249,6 +249,88 @@ layer(Harness.layer({ publicUrl: BASE }))("Guide links", (it) => {
       )
       assert.strictEqual(response.status, 200)
       assert.deepStrictEqual(yield* Effect.promise(() => response.json()), { accepted: 1, rejected: [] })
+    }))
+
+  it.effect("the guide lists every Form, private ones included, and a Form added or changed shows up on the next fetch", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* h.createProject({})
+      const projectId = project.id
+      const { url } = yield* h.client.guideLinks.getOrCreate({ params: { projectId } })
+      assert.include((yield* fetchGuide(h, url)).body, "This Project has no Forms yet")
+
+      yield* h.client.forms.create({
+        params: { projectId },
+        payload: { name: "contact", label: "Contact", fields: [{ name: "email", type: "email", required: true }] }
+      })
+      const first = (yield* fetchGuide(h, url)).body
+      assert.include(first, "#### contact (Contact)")
+      assert.include(first, "Visibility: `private`")
+      assert.include(first, "| `email` | `email` | yes | no |")
+
+      yield* h.client.forms.create({
+        params: { projectId },
+        payload: {
+          name: "guestbook",
+          label: "Guestbook",
+          visibility: "public",
+          fields: [{ name: "name", type: "text", required: true }, { name: "secret", type: "text", private: true }]
+        }
+      })
+      yield* h.client.forms.update({
+        params: { projectId, formName: "contact" },
+        payload: { redirectUrl: "https://example.com/thanks" }
+      })
+      yield* h.client.forms.removeField({ params: { projectId, formName: "guestbook", fieldName: "name" } })
+      yield* h.client.forms.addField({ params: { projectId, formName: "guestbook" }, payload: { name: "message", type: "long_text" } })
+
+      const second = (yield* fetchGuide(h, url)).body
+      assert.include(second, "Redirect URL: `https://example.com/thanks`")
+      assert.include(second, "#### guestbook (Guestbook)")
+      assert.include(second, "Moderation: `hold`")
+      assert.include(second, "| `secret` | `text`, at most 200 characters | no | **yes** |")
+      assert.include(second, "| `message` | `long_text`, at most 5000 characters | no | no |")
+      assert.notInclude(second, "| `name` |")
+    }))
+
+  it.effect("a Form's flock.submit call, taken from the Project guide, is accepted from an allowed origin", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* h.createProject({})
+      const [production] = project.environments
+      yield* h.client.environments.update({ params: { environmentId: production!.id }, payload: { allowedOrigins: ["example.com"] } })
+      yield* h.client.forms.create({
+        params: { projectId: project.id },
+        payload: {
+          name: "kitchen-sink",
+          label: "Every field type",
+          fields: [
+            { name: "title", type: "text", required: true, maxLength: 3 },
+            { name: "body", type: "long_text" },
+            { name: "email", type: "email", required: true },
+            { name: "website", type: "url" },
+            { name: "rating", type: "number" },
+            { name: "agree", type: "checkbox", required: true },
+            { name: "extra_data", type: "json" }
+          ]
+        }
+      })
+      const { url } = yield* h.client.guideLinks.getOrCreate({ params: { projectId: project.id } })
+      const { body } = yield* fetchGuide(h, url)
+      const call = /window\.flock\?\.submit\("kitchen-sink", (\{.*\})\)$/m.exec(body)
+      assert.isNotNull(call)
+      const values = JSON.parse(call![1]!) as Record<string, unknown>
+
+      // What the browser script sends for flock.submit(form, values), with the tag's data-key.
+      const key = /data-key="([^"]+)"/.exec(body)?.[1]
+      assert.strictEqual(key, production!.key)
+      const sent = yield* submit(key!, { values, pageUrl: `${SITE}/contact`, _website: "" }, { form: "kitchen-sink" })
+      assert.strictEqual(sent.status, 200)
+      const list = yield* h.client.forms.submissions({
+        params: { environmentId: production!.id, formName: "kitchen-sink" },
+        query: {}
+      })
+      assert.deepStrictEqual(list.submissions.map((s) => s.values), [values])
     }))
 
   it.effect("deleting the Project kills its link", () =>

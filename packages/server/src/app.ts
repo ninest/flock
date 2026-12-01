@@ -19,8 +19,8 @@ import { Sessions } from "./sessions.ts"
 import { Visitors } from "./visitors.ts"
 
 export const AppLive = (databaseUrl: Redacted.Redacted<string>) =>
-  Layer.mergeAll(Queries.layer, Seed.layer, EventPartitions.maintenance, AdminBootstrap, Submissions.layer).pipe(
-    Layer.provideMerge(Layer.mergeAll(Annotations.layer, GuideLinks.layer, Forms.layer)),
+  Layer.mergeAll(Queries.layer, Seed.layer, EventPartitions.maintenance, AdminBootstrap, Submissions.layer, GuideLinks.layer).pipe(
+    Layer.provideMerge(Layer.mergeAll(Annotations.layer, Forms.layer)),
     Layer.provideMerge(Projects.layer),
     // Ingest owns Events (and, through Sessions, their Sessions); Projects deletes them through it.
     Layer.provideMerge(Ingest.layer),

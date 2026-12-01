@@ -14,6 +14,7 @@ import {
   type TrackingMode
 } from "@flock/shared"
 import { Context, DateTime, Duration, Effect, Layer, Option } from "effect"
+import { Forms } from "./forms.ts"
 import type { GuideProject } from "./guide.ts"
 import { Projects } from "./projects.ts"
 
@@ -30,6 +31,7 @@ interface LinkRow {
 }
 
 interface GuideRow {
+  readonly projectId: ProjectId
   readonly projectName: string
   readonly trackingMode: TrackingMode
   readonly environmentName: string | null
@@ -44,7 +46,7 @@ export class GuideLinks extends Context.Service<GuideLinks, {
   readonly getOrCreate: (member: MemberId, project: ProjectId, baseUrl: string) => Effect.Effect<GuideLink, ProjectNotFound | ProjectOwnerRequired>
   /** Revokes the live link at the clock's now; does nothing when none is live. Owners only. */
   readonly revoke: (member: MemberId, project: ProjectId) => Effect.Effect<void, ProjectNotFound | ProjectOwnerRequired>
-  /** The Project a live link's token is for, read fresh from the database; none if the token is unknown, expired or revoked. */
+  /** The Project a live link's token is for, with its Environments and Forms, read fresh from the database; none if the token is unknown, expired or revoked. */
   readonly guide: (token: string) => Effect.Effect<Option.Option<GuideProject>>
 }>()("flock/GuideLinks") {
   static readonly layer = Layer.effect(
@@ -52,6 +54,7 @@ export class GuideLinks extends Context.Service<GuideLinks, {
     Effect.gen(function*() {
       const sql = yield* PgClient.PgClient
       const projects = yield* Projects
+      const forms = yield* Forms
 
       const toLink = (baseUrl: string, row: LinkRow): GuideLink => ({
         url: linkUrl(baseUrl, row.token),
@@ -123,7 +126,7 @@ export class GuideLinks extends Context.Service<GuideLinks, {
           Effect.gen(function*() {
             const now = yield* DateTime.now
             const rows = yield* sql<GuideRow>`
-              SELECT p.name AS project_name, p.tracking_mode, e.name AS environment_name, e.key, e.allowed_origins
+              SELECT p.id AS project_id, p.name AS project_name, p.tracking_mode, e.name AS environment_name, e.key, e.allowed_origins
               FROM guide_link g
               JOIN project p ON p.id = g.project_id
               LEFT JOIN environment e ON e.project_id = p.id
@@ -132,7 +135,9 @@ export class GuideLinks extends Context.Service<GuideLinks, {
               ORDER BY e.name <> ${PRODUCTION}, e.name`.pipe(Effect.orDie)
             const [first] = rows
             if (first === undefined) return Option.none()
+            const projectForms = yield* forms.byProject(first.projectId)
             return Option.some({
+              forms: projectForms,
               name: first.projectName,
               trackingMode: first.trackingMode,
               environments: rows.flatMap((row) =>

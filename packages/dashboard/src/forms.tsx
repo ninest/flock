@@ -9,17 +9,18 @@ import {
   type FieldType,
   type Form,
   hasMaxLength,
+  htmlSnippet,
   type ModerationAction,
   MAX_LENGTH,
   type NewFormField,
   type ProjectId,
+  scriptSnippet,
   type Submission,
   type SubmissionStatus
 } from "@flock/shared"
 import { Link, useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useState } from "react"
 import { request } from "./api.ts"
-import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
 import { countryName, formatCount } from "./format.ts"
 import { type ProjectSearch, sharedSearch } from "./project-search.ts"
 import { formatStart } from "./sessions.tsx"

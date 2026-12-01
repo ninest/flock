@@ -1,8 +1,8 @@
 // The Integration guide at /docs: public Markdown for coding agents (GLOSSARY.md).
 import { assert, layer } from "@effect/vitest"
-import type { IngestResult } from "@flock/shared"
+import { type IngestResult, SUBMIT_RATE_LIMIT } from "@flock/shared"
 import { Effect } from "effect"
-import { Harness } from "./harness.ts"
+import { Harness, post, submit, type SubmitOptions } from "./harness.ts"
 
 const getDocs = (h: Harness["Service"], headers: Record<string, string> = {}) =>
   Effect.promise(async () => {
@@ -20,6 +20,7 @@ layer(Harness.layer({ publicUrl: "https://flock.example.com" }))("Integration gu
       assert.strictEqual(response.headers.get("cache-control"), "no-store")
       assert.match(body, /^## Setup$/m)
       assert.match(body, /^## Events$/m)
+      assert.match(body, /^## Forms$/m)
     }))
 
   it.effect("isn't swallowed by the dashboard when a browser asks for HTML", () =>
@@ -65,6 +66,69 @@ layer(Harness.layer({ publicUrl: "https://flock.example.com" }))("Integration gu
       assert.strictEqual(response.status, 200)
       const result = (yield* Effect.promise(() => response.json())) as IngestResult
       assert.deepStrictEqual(result, { accepted: 1, rejected: [] })
+    }))
+
+  it.effect("its Forms error table and redirect markers match what the server answers, code for code", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* h.createProject({})
+      const [production] = project.environments
+      yield* h.client.environments.update({ params: { environmentId: production!.id }, payload: { allowedOrigins: ["example.com"] } })
+      yield* h.client.forms.create({
+        params: { projectId: project.id },
+        payload: {
+          name: "subscribers",
+          label: "Subscribers",
+          fields: [{ name: "email", type: "email", required: true }, { name: "reason", type: "text", maxLength: 5 }]
+        }
+      })
+      const key = production!.key
+      const ok = { email: "ada@example.com" }
+      let ip = 0
+      const fresh = () => ({ ip: `198.51.100.${++ip}` })
+      /** For each code: the options and values that make the server answer with it. */
+      const scenarios: Record<string, () => { readonly key: string; readonly values: Record<string, string>; readonly options: SubmitOptions }> = {
+        unknown_field: () => ({ key, values: { ...ok, nickname: "ada" }, options: fresh() }),
+        required: () => ({ key, values: { reason: "hi" }, options: fresh() }),
+        wrong_type: () => ({ key, values: { email: "not an address" }, options: fresh() }),
+        too_long: () => ({ key, values: { ...ok, reason: "far too long" }, options: fresh() }),
+        origin_not_allowed: () => ({ key, values: ok, options: { ...fresh(), origin: "https://elsewhere.example.net" } }),
+        too_many_submissions: () => ({ key, values: ok, options: { ip: "198.51.100.250" } }),
+        unknown_key: () => ({ key: "pk_production_nope", values: ok, options: fresh() }),
+        form_not_found: () => ({ key, values: ok, options: { ...fresh(), form: "nope" } })
+      }
+      for (let i = 0; i < SUBMIT_RATE_LIMIT; i++) yield* submit(key, { values: ok }, { ip: "198.51.100.250" })
+
+      const { body } = yield* getDocs(h)
+      const forms = body.slice(body.indexOf("## Forms"))
+      const rows = [...forms.matchAll(/^\| `([a-z_]+)` \| (\d{3}) \| `(\w+)` \| `(\w+)` \|/gm)]
+        .map(([, code, status, tag, errorCode]) => ({ code: code!, status: Number(status), tag: tag!, errorCode: errorCode! }))
+      assert.deepStrictEqual(rows.map((row) => row.code).sort(), Object.keys(scenarios).sort(), "every code is documented, and only those")
+
+      for (const row of rows) {
+        const scenario = scenarios[row.code]!()
+        const json = yield* submit(scenario.key, { values: scenario.values }, scenario.options)
+        // flock.submit's error.code is the body's `code`, else its `_tag`.
+        assert.deepStrictEqual(
+          { status: json.status, tag: json.body["_tag"], errorCode: json.body["code"] ?? json.body["_tag"] },
+          { status: row.status, tag: row.tag, errorCode: row.errorCode },
+          row.code
+        )
+        const html = yield* post(scenario.key, scenario.values, scenario.options)
+        assert.strictEqual(html.status, 303)
+        const marker = new URL(html.location!).searchParams
+        assert.strictEqual(marker.get("flock"), "error", row.code)
+        assert.strictEqual(marker.get("flock_code"), row.code)
+        if (json.body["field"] !== undefined) {
+          assert.strictEqual(marker.get("flock_field"), json.body["field"])
+          assert.include(forms, "&flock_field=<field>")
+        }
+      }
+
+      const sent = yield* post(key, ok, fresh())
+      assert.strictEqual(new URL(sent.location!).search, "?flock=success")
+      assert.include(forms, "`flock=success`")
+      assert.include(forms, "`flock=error&flock_code=<code>`")
     }))
 })
 

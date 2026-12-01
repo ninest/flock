@@ -77,6 +77,7 @@ declare global {
       track: (name: string, properties?: Record<string, string | number | boolean | null>) => void
       identify: (id: string, options?: { name?: string }) => void
       reset: () => void
+      submit: (form: string, values: Record<string, unknown>) => Promise<{ id: string }>
     }
   }
 }

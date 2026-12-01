@@ -1,6 +1,7 @@
 // The guide for coding agents (GLOSSARY.md: Integration guide, Project guide). Its content is
 // Markdown in `guide/`, one file per section, with `{{NAME}}` markers for the Instance's base URL
 // and the Project's facts. Rendering is pure: content plus a description in, Markdown out.
+import { currentFields, exampleValues, type Form, type FormField, htmlSnippet } from "@flock/shared"
 import { readFileSync } from "node:fs"
 
 /** One Environment of the Project a Project guide is for. */
@@ -10,14 +11,18 @@ export interface GuideEnvironment {
   readonly allowedOrigins: ReadonlyArray<string>
 }
 
+/** One Form of the Project a Project guide is for, private ones included. */
+export type GuideForm = Pick<Form, "name" | "label" | "visibility" | "moderation" | "fields" | "redirectUrl">
+
 /**
  * The Project a Project guide describes: its facts fill the This Project section and the snippets.
- * Environments come production first. Forms are later work and add their field here.
+ * Environments come production first; Forms by URL name.
  */
 export interface GuideProject {
   readonly name: string
   readonly trackingMode: "cookieless" | "persistent"
   readonly environments: ReadonlyArray<GuideEnvironment>
+  readonly forms: ReadonlyArray<GuideForm>
 }
 
 export interface GuideInput {
@@ -31,17 +36,18 @@ export interface GuideInput {
 export interface GuideContent {
   readonly setup: string
   readonly events: string
+  readonly forms: string
   readonly finish: string
 }
 
 const section = (name: string) => readFileSync(new URL(`./guide/${name}.md`, import.meta.url), "utf8")
 
 /** The guide content kept in the repo, read once when the server starts. */
-export const guideContent: GuideContent = { setup: section("setup"), events: section("events"), finish: section("finish") }
+export const guideContent: GuideContent = { setup: section("setup"), events: section("events"), forms: section("forms"), finish: section("finish") }
 
 const INTRO = `# Adding Flock to a site or app
 
-This guide is for coding agents. It covers setting Flock up on a site or app and sending Events.`
+This guide is for coding agents. It covers setting Flock up on a site or app, sending Events, and sending Submissions to Forms.`
 
 const PLACEHOLDER_NOTE = `This is the Integration guide, which is the same for every Project. Values in angle brackets, such as \`<PRODUCTION_KEY>\`, \`<DEV_KEY>\` and \`<TRACKING_MODE>\`, stand for one Project's details. A Project guide fills them in: ask a Project owner for a setup prompt, which they copy from the Flock Project's Settings.`
 
@@ -79,12 +85,16 @@ const allowedOrigins = (environment: GuideEnvironment) =>
 /** One line, so a Project's name can't add Markdown structure to the guide. */
 const inline = (text: string) => text.replace(/\s+/g, " ").trim()
 
-const thisProject = (project: GuideProject) => {
+const thisProject = (project: GuideProject, baseUrl: string) => {
   const environments = project.environments.map((environment) =>
     `#### ${inline(environment.name)}${environment.name === PRODUCTION ? " (for production builds)" : ""}
 
 - Key: \`${environment.key}\`
-- Allowed origins: ${allowedOrigins(environment)}`
+- Allowed origins: ${allowedOrigins(environment)}${
+      environment.allowedOrigins.length === 0
+        ? "\n- Forms accept no Submissions with this key until an allowed origin is listed (see Forms)"
+        : ""
+    }`
   )
   const noDev = devEnvironment(project) === undefined
     ? "\n\nThis Project has no non-production Environment yet, so there's no key for local development. Ask a Project owner to add one (for example `dev`) in the Flock Project's Settings, then to copy a new setup prompt."
@@ -99,7 +109,69 @@ This is the Project guide for **${inline(project.name)}**: the Integration guide
 
 Each Environment has its own key and allowed origins.
 
-${environments.join("\n\n")}${noDev}`
+${environments.join("\n\n")}${noDev}
+
+### Forms
+
+${thisProjectForms(project, baseUrl)}`
+}
+
+const fieldType = (field: FormField) =>
+  `\`${field.type}\`${field.maxLength === null ? "" : `, at most ${field.maxLength} characters`}`
+
+const yesNo = (value: boolean, strong = false) => value ? (strong ? "**yes**" : "yes") : "no"
+
+const formSection = (form: GuideForm, productionKey: string, baseUrl: string) => {
+  const fields = currentFields(form.fields).map((field) =>
+    `| \`${field.name}\` | ${fieldType(field)} | ${yesNo(field.required)} | ${yesNo(field.private, true)} |`
+  )
+  const visibility = form.visibility === "public"
+    ? "`public`: anyone can read its visible Submissions, without Private fields, through the read API"
+    : "`private`: only the Project's Members see its Submissions"
+  const moderation = form.visibility === "private"
+    ? `\`${form.moderation}\` (only matters once the Form is public)`
+    : form.moderation === "hold"
+    ? "`hold`: new Submissions are held until an owner approves them, so they don't show on the site straight away"
+    : "`show`: new Submissions are visible straight away"
+  const redirect = form.redirectUrl === null
+    ? "none: plain HTML posts go back to the page they came from"
+    : `\`${form.redirectUrl}\``
+  const submit = [
+    `window.flock?.submit("${form.name}", ${JSON.stringify(exampleValues(form))})`,
+    `  .then(({ id }) => { /* show a thank-you message */ })`,
+    `  .catch((error) => { /* error.code, error.field and error.message say what went wrong */ })`
+  ].join("\n")
+  return `#### ${form.name} (${inline(form.label)})
+
+- Visibility: ${visibility}
+- Moderation: ${moderation}
+- Redirect URL: ${redirect}
+
+| Field | Type | Required | Private |
+| --- | --- | --- | --- |
+${fields.length === 0 ? "| (none) | | | |" : fields.join("\n")}
+
+With the browser script (example values: send the visitor's input instead):
+
+\`\`\`js
+${submit}
+\`\`\`
+
+As a plain HTML form:
+
+\`\`\`html
+${htmlSnippet(form, { origin: baseUrl, key: productionKey })}
+\`\`\``
+}
+
+const thisProjectForms = (project: GuideProject, baseUrl: string) => {
+  if (project.forms.length === 0) {
+    return "This Project has no Forms yet. A Project owner creates them in the Flock Project's Forms tab, then copies a new setup prompt."
+  }
+  const productionKey = projectValues(project).PRODUCTION_KEY
+  return `Every Form of this Project, with its fields, settings and ready-made snippets. The snippets use the production key: pick the key per build environment, as in Setup. Forms below explains sending, errors and Moderation.
+
+${project.forms.map((form) => formSection(form, productionKey, baseUrl)).join("\n\n")}`
 }
 
 const projectValues = (project: GuideProject) => ({
@@ -112,10 +184,12 @@ const trimSlash = (url: string) => url.replace(/\/+$/, "")
 
 /** The guide as Markdown: a Project guide when `input.project` is given, otherwise the Integration guide. */
 export const renderGuide = (input: GuideInput, content: GuideContent = guideContent): string => {
-  const values = { BASE_URL: trimSlash(input.baseUrl), ...(input.project ? projectValues(input.project) : placeholders) }
-  const preface = input.project ? thisProject(input.project) : PLACEHOLDER_NOTE
-  return [INTRO, preface, content.setup, content.events, content.finish]
-    .map((part) => fill(part.trim(), values))
+  const baseUrl = trimSlash(input.baseUrl)
+  const values = { BASE_URL: baseUrl, ...(input.project ? projectValues(input.project) : placeholders) }
+  // The preface is built from the Project's own text (names, labels), so it isn't searched for markers.
+  const preface = input.project ? thisProject(input.project, baseUrl) : PLACEHOLDER_NOTE
+  return [INTRO, preface, ...[content.setup, content.events, content.forms, content.finish].map((part) => fill(part.trim(), values))]
+    .map((part) => part.trim())
     .join("\n\n") + "\n"
 }
 

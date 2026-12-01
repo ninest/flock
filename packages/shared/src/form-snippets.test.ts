@@ -1,4 +1,4 @@
-import type { Form } from "@flock/shared"
+import type { Form } from "./forms.ts"
 import { describe, expect, it } from "vitest"
 import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
 
