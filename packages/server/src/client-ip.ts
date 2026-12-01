@@ -39,6 +39,17 @@ const isTrusted = (list: BlockList, address: string) => {
   return family !== 0 && list.check(address, family === 6 ? "ipv6" : "ipv4")
 }
 
+/**
+ * Whether the direct peer at `socket` is a trusted proxy, so the forwarding headers it sets
+ * (X-Forwarded-For, X-Forwarded-Proto) count. A hop count trusts any peer; ranges trust only a
+ * peer inside them, never an unknown one.
+ */
+export const trustsPeer = (trusted: TrustedProxies, socket: string | null): boolean => {
+  if (trusted._tag === "none") return false
+  if (trusted._tag === "hops") return true
+  return socket !== null && isTrusted(trusted.list, socket)
+}
+
 /** The client IP of a request, given its X-Forwarded-For header and socket address. */
 export const clientIp = (input: {
   readonly forwardedFor: string | undefined
