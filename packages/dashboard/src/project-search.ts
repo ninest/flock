@@ -11,7 +11,7 @@ import { Option, Schema } from "effect"
 import { EVENT_MEASURES, type EventMeasure, type Statistic, STATISTICS } from "./custom-event-charts.ts"
 
 /** The Project page's tabs after the Dashboard (the default, kept out of the URL). */
-export const PROJECT_TABS = ["live", "events", "visitors"] as const
+export const PROJECT_TABS = ["live", "events", "visitors", "forms"] as const
 export type ProjectTab = (typeof PROJECT_TABS)[number]
 
 /** `?env=dev&tab=events&event=signup&measure=visitors&number=price&stat=median&q=user_&period=custom&from=…&to=…&filters=[…]`. */
@@ -29,6 +29,8 @@ export interface ProjectSearch {
   readonly stat?: Statistic | undefined
   /** The Session open on the Live tab. */
   readonly live?: string | undefined
+  /** The Form open on the Forms tab, by URL name. */
+  readonly form?: string | undefined
   /** The start of an identified Visitor ID searched for on the Visitors tab. */
   readonly q?: string | undefined
   readonly period?: ReportRangeQuery["period"]
@@ -58,6 +60,8 @@ export const validateProjectSearch = (search: Record<string, unknown>): ProjectS
   if (stat !== undefined) result.stat = stat.key
   const live = text(search.live)
   if (live !== undefined) result.live = live
+  const form = text(search.form)
+  if (form !== undefined) result.form = form
   const q = text(search.q)
   if (q !== undefined) result.q = q
   const period = decode(ReportPeriod, search.period)

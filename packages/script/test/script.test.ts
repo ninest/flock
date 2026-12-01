@@ -361,3 +361,83 @@ describe("Cookieless mode: identify", () => {
     expect(storage).toEqual({ cookie: "", localStorage: 0, sessionStorage: 0 })
   })
 })
+
+describe("Submissions", () => {
+  const subscribe = async (site: Playground, email: string, reason = "") => {
+    await site.page.fill("input[name=email]", email)
+    await site.page.fill("input[name=reason]", reason)
+    await site.page.click("text=Subscribe >> nth=-1")
+  }
+
+  it("submit(form, values) sends the values, the page URL and an empty honeypot field to the Form, as a text/plain POST with the key", async () => {
+    const site = await openPlayground(browser())
+    await site.goto("/subscribe?from=nav")
+    await site.waitForEvents(1)
+    await subscribe(site, "ada@example.com", "Curious")
+    await site.page.waitForSelector("text=Thanks for subscribing! (sub_seam2)")
+    expect(site.submissions).toEqual([{
+      key: KEY,
+      form: "subscribers",
+      method: "POST",
+      contentType: "text/plain;charset=UTF-8",
+      body: { values: { email: "ada@example.com", reason: "Curious" }, pageUrl: `${PLAYGROUND}/subscribe?from=nav`, _website: "" }
+    }])
+  })
+
+  it("sends no Event for a Submission", async () => {
+    const site = await openPlayground(browser())
+    await site.goto("/subscribe")
+    await site.waitForEvents(1)
+    await subscribe(site, "ada@example.com")
+    await site.page.waitForSelector("text=Thanks for subscribing!")
+    expect(await site.settledEvents()).toHaveLength(1)
+  })
+
+  it("in persistent mode, also sends the Visitor ID the device's Events are sent as, also once identified", async () => {
+    const site = await openPlayground(browser(), { mode: "persistent" })
+    await site.goto("/subscribe")
+    const [pageview] = await site.waitForEvents(1)
+    const first = await site.page.evaluate(() => window.flock.submit("subscribers", { email: "ada@example.com" }))
+    await site.page.evaluate(() => window.flock.identify("test-user"))
+    await site.page.evaluate(() => window.flock.submit("subscribers", { email: "ada@example.com" }))
+    expect(first).toEqual({ id: "sub_seam2" })
+    expect(site.submissions.map((s) => s.body.distinctId)).toEqual([pageview!.distinct_id, "test-user"])
+  })
+
+  it("in persistent mode, waits for the Project's Tracking mode, and sends no Visitor ID if the Project is cookieless", async () => {
+    const site = await openPlayground(browser(), { mode: "persistent", projectMode: "cookieless" })
+    await site.goto("/subscribe")
+    await site.page.evaluate(() => window.flock.submit("subscribers", { email: "ada@example.com" }))
+    expect(site.submissions[0]!.body).not.toHaveProperty("distinctId")
+  })
+
+  it("rejects with an error naming the code and field when the Form refuses the values", async () => {
+    const site = await openPlayground(browser())
+    await site.goto("/subscribe")
+    site.respondToSubmit({
+      status: 400,
+      body: { _tag: "SubmissionInvalid", code: "required", field: "email", message: "email is required" }
+    })
+    await subscribe(site, "")
+    await site.page.waitForSelector("text=Error (required on email): email is required")
+    const error = await site.page.evaluate(() =>
+      window.flock.submit("subscribers", {}).catch((e: Error & { code: string; field?: string }) =>
+        ({ name: e.name, code: e.code, field: e.field, message: e.message, isError: e instanceof Error })))
+    expect(error).toEqual({ name: "FlockSubmitError", code: "required", field: "email", message: "email is required", isError: true })
+  })
+
+  it("rejects with the error's tag for other refusals, and with `network` when the request fails", async () => {
+    const site = await openPlayground(browser())
+    await site.goto("/subscribe")
+    const failure = () =>
+      site.page.evaluate(() =>
+        window.flock.submit("subscribers", { email: "ada@example.com" }).catch((e: Error & { code: string; field?: string }) =>
+          ({ code: e.code, field: e.field, message: e.message })))
+    site.respondToSubmit({ status: 403, body: { _tag: "OriginNotAllowed", message: "Not from here" } })
+    expect(await failure()).toEqual({ code: "OriginNotAllowed", field: undefined, message: "Not from here" })
+    site.respondToSubmit({ status: 404, body: { _tag: "FormNotFound", message: "No such Form" } })
+    expect(await failure()).toMatchObject({ code: "FormNotFound" })
+    site.respondToSubmit("network")
+    expect(await failure()).toMatchObject({ code: "network", field: undefined })
+  })
+})

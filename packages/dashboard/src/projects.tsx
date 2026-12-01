@@ -1,5 +1,5 @@
 // The Member's Projects: the Projects page (one table, with each Project's `production` numbers),
-// New Project, and one Project's page, which shows the Dashboard, Live or Events tab.
+// New Project, and one Project's page, which shows the Dashboard, Live, Events, Visitors or Forms tab.
 import type { EventPropertyFilter, ProductionNumbers, ProjectId } from "@flock/shared"
 import { Link, useNavigate } from "@tanstack/react-router"
 import type { FormEvent } from "react"
@@ -8,6 +8,7 @@ import { formatChange } from "./change.ts"
 import { CustomEvents } from "./custom-events.tsx"
 import { Dashboard } from "./dashboard.tsx"
 import { formatCount } from "./format.ts"
+import { Forms } from "./forms.tsx"
 import { Live } from "./live.tsx"
 import { type ProjectSearch, reportQuery, withFilter, withQuery } from "./project-search.ts"
 import { SessionPage } from "./sessions.tsx"
@@ -134,7 +135,8 @@ export const ProjectPage = ({ projectId, search }: { projectId: ProjectId; searc
   const environment = environmentOf(project, search.env)
   const onSearch = (next: ProjectSearch) => void navigate({ to: "/projects/$projectId", params: { projectId }, search: next })
   const addFilter = (filter: EventPropertyFilter) => onSearch(withQuery(search, withFilter(reportQuery(search), filter)))
-  const chrome: ProjectChrome = { project, search, onSearch, reports: true }
+  // Forms follow the Environment but not the date range or Filters.
+  const chrome: ProjectChrome = { project, search, onSearch, reports: search.tab !== "forms" }
   // The Visitors tab exists only in persistent Tracking mode; a stale link falls back to the Dashboard.
   const persistent = project.trackingMode === "persistent"
   const section = search.tab === "visitors" && !persistent ? "dashboard" : search.tab ?? "dashboard"
@@ -165,6 +167,9 @@ export const ProjectPage = ({ projectId, search }: { projectId: ProjectId; searc
           isOwner={project.role === "owner"}
           onAddFilter={addFilter}
         />
+      )}
+      {section === "forms" && (
+        <Forms key={environment.id} projectId={projectId} environment={environment} search={search} timeZone={project.timeZone} isOwner={project.role === "owner"} />
       )}
     </Shell>
   )

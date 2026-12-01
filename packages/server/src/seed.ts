@@ -1,9 +1,10 @@
 // Development fixtures. Used by `make dev` (FLOCK_SEED_PLAYGROUND) for the playground
 // Project, and by the Seam 1 harness to create Members.
-import { type MemberId } from "@flock/shared"
+import { type MemberId, type ProjectId } from "@flock/shared"
 import { Context, Effect, Layer, Option } from "effect"
 import { Access, AuthConfig } from "./access.ts"
 import { BetterAuth } from "./auth.ts"
+import { Forms } from "./forms.ts"
 import { Projects } from "./projects.ts"
 
 /** The playground's fixed keys, so the playground and CI smoke tests can be configured statically. */
@@ -30,6 +31,7 @@ export class Seed extends Context.Service<Seed, {
   static readonly playground = Layer.effectDiscard(
     Effect.gen(function*() {
       const projects = yield* Projects
+      const forms = yield* Forms
       const access = yield* Access
       const { adminEmail } = yield* AuthConfig
       const admin = Option.isSome(adminEmail)
@@ -39,11 +41,13 @@ export class Seed extends Context.Service<Seed, {
       // The playground is served from whatever dev host is at hand (`hel`, localhost…).
       const devOrigins = ["*"]
       const existing = yield* projects.projectWithKey(PLAYGROUND_KEYS.dev)
+      let projectId: ProjectId
       if (Option.isSome(existing)) {
+        projectId = existing.value
         if (Option.isSome(admin)) yield* projects.ensureOwner(existing.value, admin.value)
         yield* projects.setAllowedOriginsByKey(PLAYGROUND_KEYS.dev, devOrigins)
       } else {
-        yield* projects.create({
+        projectId = yield* projects.create({
           name: "Playground",
           timeZone: "America/New_York",
           owner: admin,
@@ -52,6 +56,14 @@ export class Seed extends Context.Service<Seed, {
             { name: "dev", key: PLAYGROUND_KEYS.dev, allowedOrigins: devOrigins }
           ]
         })
+      }
+      // The playground's Subscribe page sends to this Form. Creating a Form takes an owner.
+      if (Option.isSome(admin)) {
+        yield* forms.create(admin.value, projectId, {
+          name: "subscribers",
+          label: "Subscribers",
+          fields: [{ name: "email", type: "email", required: true }, { name: "reason", type: "text" }]
+        }).pipe(Effect.catchTag("FormNameTaken", () => Effect.void), Effect.orDie)
       }
       const owner = Option.match(adminEmail, { onNone: () => "no owner", onSome: (e) => Option.isSome(admin) ? `owned by ${e}` : `no owner yet: ${e} doesn't exist` })
       yield* Effect.logInfo(`Playground Project ready (${PLAYGROUND_KEYS.production}, ${PLAYGROUND_KEYS.dev}; ${owner})`)

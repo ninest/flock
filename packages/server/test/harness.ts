@@ -437,3 +437,81 @@ export const customEvent = (name: string, properties: IngestEvent["properties"] 
   name,
   properties
 })
+
+/** The site the tests' Environments allow Submissions from. */
+export const SITE = "https://example.com"
+
+export interface SubmitOptions {
+  /** The Form's URL name (default `subscribers`). */
+  readonly form?: string
+  /** The Origin header (default `SITE`); null sends none. */
+  readonly origin?: string | null
+  /** Goes in X-Forwarded-For (omitted by default). */
+  readonly ip?: string
+  readonly userAgent?: string
+}
+
+const submitUrl = (key: string, options: SubmitOptions) => `/api/forms/${key}/${options.form ?? "subscribers"}/submissions`
+
+const submitHeaders = (contentType: string, options: SubmitOptions) => {
+  const headers = new Headers({ "content-type": contentType })
+  const origin = options.origin === undefined ? SITE : options.origin
+  if (origin !== null) headers.set("origin", origin)
+  if (options.ip !== undefined) headers.set("x-forwarded-for", options.ip)
+  if (options.userAgent !== undefined) headers.set("user-agent", options.userAgent)
+  return headers
+}
+
+/** POSTs a Submission like the browser script: JSON as text/plain. `body` is the payload, or raw text. */
+export const submit = (key: string, body: unknown, options: SubmitOptions = {}) =>
+  Effect.gen(function*() {
+    const h = yield* Harness
+    const response = yield* Effect.promise(() =>
+      h.fetch(submitUrl(key, options), {
+        method: "POST",
+        headers: submitHeaders("text/plain", options),
+        body: typeof body === "string" ? body : JSON.stringify(body)
+      })
+    )
+    const json = yield* Effect.promise(() => response.json() as Promise<Record<string, unknown>>)
+    return { status: response.status, body: json }
+  })
+
+let ipCounter = 0
+/** A new IP for each call, so a test may send more than SUBMIT_RATE_LIMIT Submissions a minute. */
+const freshIp = () => {
+  ipCounter += 1
+  return `198.18.${(ipCounter >> 8) & 255}.${ipCounter & 255}`
+}
+
+/**
+ * Submits `values` like the browser script, from a fresh IP unless `ip` is given, `page` as its
+ * page URL, and asserts it was kept. Returns its id.
+ */
+export const submitted = (
+  key: string,
+  values: Record<string, unknown>,
+  options: SubmitOptions & { readonly page?: string } = {}
+) =>
+  submit(key, { values, ...(options.page === undefined ? {} : { pageUrl: options.page }) }, { ...options, ip: options.ip ?? freshIp() }).pipe(
+    Effect.map((response) => {
+      if (response.status !== 200) throw new Error(`Submission refused (${response.status}): ${JSON.stringify(response.body)}`)
+      return response.body["id"] as string
+    })
+  )
+
+/**
+ * POSTs a plain HTML `<form>`: form-encoded, with a Referer (`SITE`'s /subscribe page unless
+ * given; null sends none). The redirect isn't followed.
+ */
+export const post = (key: string, fields: Record<string, string>, options: SubmitOptions & { readonly referer?: string | null } = {}) =>
+  Effect.gen(function*() {
+    const h = yield* Harness
+    const headers = submitHeaders("application/x-www-form-urlencoded", options)
+    const referer = options.referer === undefined ? `${SITE}/subscribe` : options.referer
+    if (referer !== null) headers.set("referer", referer)
+    const response = yield* Effect.promise(() =>
+      h.fetch(submitUrl(key, options), { method: "POST", headers, body: new URLSearchParams(fields).toString(), redirect: "manual" })
+    )
+    return { status: response.status, location: response.headers.get("location") }
+  })
