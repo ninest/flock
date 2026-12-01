@@ -3,6 +3,9 @@ import { Option } from "effect"
 import type { HttpServerRequest } from "effect/http"
 import { type TrustedProxies, trustsPeer } from "./client-ip.ts"
 
+/** `url` without trailing slashes. */
+export const trimSlash = (url: string) => url.replace(/\/+$/, "")
+
 /**
  * FLOCK_PUBLIC_URL when set; otherwise the origin the request was sent to: its Host header and
  * scheme. `X-Forwarded-Proto` sets the scheme only when the request came from a proxy
@@ -14,7 +17,7 @@ export const baseUrl = (
   publicUrl: Option.Option<string>,
   trusted: TrustedProxies
 ): string => {
-  if (Option.isSome(publicUrl)) return publicUrl.value.replace(/\/+$/, "")
+  if (Option.isSome(publicUrl)) return trimSlash(publicUrl.value)
   // Behind a Node server the URL is a path; a Web handler gets the absolute URL.
   const absolute = URL.canParse(request.originalUrl) ? new URL(request.originalUrl) : undefined
   const host = request.headers.host ?? absolute?.host ?? "localhost"

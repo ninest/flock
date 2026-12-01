@@ -139,16 +139,23 @@ const AnnotationsHandlers = HttpApiBuilder.group(FlockApi, "annotations", Effect
       CurrentMember.use(({ id }) => annotations.delete(id, params.projectId, params.annotationId)))
 }))
 
+/** The Instance's base URL of a request (see `baseUrl`), with FLOCK_PUBLIC_URL read once. */
+const requestBaseUrl = (trusted: TrustedProxies) =>
+  Effect.gen(function*() {
+    const { publicUrl } = yield* AuthConfig
+    return (request: HttpServerRequest.HttpServerRequest) => baseUrl(request, publicUrl, trusted)
+  })
+
 /** Guide link URLs are on the Instance's base URL, like the guide's own URLs. */
 const GuideLinksHandlers = (trusted: TrustedProxies) =>
   HttpApiBuilder.group(FlockApi, "guideLinks", Effect.fn(function*(handlers) {
     const guideLinks = yield* GuideLinks
-    const { publicUrl } = yield* AuthConfig
+    const requestBase = yield* requestBaseUrl(trusted)
     return handlers
       .handle("state", ({ params, request }) =>
-        CurrentMember.use(({ id }) => guideLinks.state(id, params.projectId, baseUrl(request, publicUrl, trusted))))
+        CurrentMember.use(({ id }) => guideLinks.state(id, params.projectId, requestBase(request))))
       .handle("getOrCreate", ({ params, request }) =>
-        CurrentMember.use(({ id }) => guideLinks.getOrCreate(id, params.projectId, baseUrl(request, publicUrl, trusted))))
+        CurrentMember.use(({ id }) => guideLinks.getOrCreate(id, params.projectId, requestBase(request))))
       .handle("revoke", ({ params }) => CurrentMember.use(({ id }) => guideLinks.revoke(id, params.projectId)))
   }))
 
@@ -294,14 +301,14 @@ const markdown = (body: string, status = 200) =>
  */
 const GuideRoutes = (trusted: TrustedProxies) =>
   Layer.unwrap(Effect.gen(function*() {
-    const { publicUrl } = yield* AuthConfig
+    const requestBase = yield* requestBaseUrl(trusted)
     const guideLinks = yield* GuideLinks
     return HttpRouter.addAll([
-      HttpRouter.route("GET", "/docs", (request) => Effect.succeed(markdown(renderGuide({ baseUrl: baseUrl(request, publicUrl, trusted) })))),
+      HttpRouter.route("GET", "/docs", (request) => Effect.succeed(markdown(renderGuide({ baseUrl: requestBase(request) })))),
       HttpRouter.route("GET", "/docs/:token", (request) =>
         Effect.gen(function*() {
           const { token } = yield* HttpRouter.params
-          const base = baseUrl(request, publicUrl, trusted)
+          const base = requestBase(request)
           const project = yield* guideLinks.guide(token ?? "")
           return Option.match(project, {
             onNone: () => markdown(renderGuideLinkGone({ baseUrl: base }), 410),

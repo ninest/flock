@@ -61,93 +61,87 @@ export class GuideLinks extends Context.Service<GuideLinks, {
         expiresAt: DateTime.fromDateUnsafe(row.expiresAt)
       })
 
-      /** The Project's live link at `now`, if any. */
-      const liveLink = (project: ProjectId, now: DateTime.Utc) =>
+      /** The Project's most recent link; with `liveAt`, only one that is live then. */
+      const latestLink = (project: ProjectId, liveAt?: DateTime.Utc) =>
         sql<LinkRow>`
           SELECT token, expires_at, revoked_at FROM guide_link
-          WHERE project_id = ${project} AND revoked_at IS NULL AND expires_at > ${DateTime.toDateUtc(now)}
+          WHERE project_id = ${project}
+          ${liveAt === undefined ? sql`` : sql`AND revoked_at IS NULL AND expires_at > ${DateTime.toDateUtc(liveAt)}`}
           ORDER BY created_at DESC LIMIT 1`.pipe(Effect.map((rows) => Option.fromNullishOr(rows[0])))
 
-      return GuideLinks.of({
-        state: (member, project, baseUrl) =>
-          Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const now = yield* DateTime.now
-            const [last] = yield* sql<LinkRow>`
-              SELECT token, expires_at, revoked_at FROM guide_link
-              WHERE project_id = ${project} ORDER BY created_at DESC LIMIT 1`.pipe(Effect.orDie)
-            if (last === undefined) return { live: null, lastExpiredAt: null, lastRevokedAt: null }
-            if (last.revokedAt !== null) {
-              return { live: null, lastExpiredAt: null, lastRevokedAt: DateTime.fromDateUnsafe(last.revokedAt) }
-            }
-            const expiresAt = DateTime.fromDateUnsafe(last.expiresAt)
-            if (DateTime.isGreaterThan(expiresAt, now)) return { live: toLink(baseUrl, last) }
-            return { live: null, lastExpiredAt: expiresAt, lastRevokedAt: null }
-          }),
-
-        getOrCreate: (member, project, baseUrl) =>
-          Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const now = yield* DateTime.now
-            // The Project row lock serializes concurrent copies, so they all get the same link.
-            const row = yield* sql.withTransaction(Effect.gen(function*() {
-              yield* sql`SELECT id FROM project WHERE id = ${project} FOR UPDATE`
-              const live = yield* liveLink(project, now)
-              if (Option.isSome(live)) return live.value
-              const created = {
-                token: makeToken(),
-                expiresAt: DateTime.toDateUtc(DateTime.addDuration(now, Duration.hours(GUIDE_LINK_LIFETIME_HOURS))),
-                revokedAt: null
-              }
-              yield* sql`INSERT INTO guide_link ${
-                sql.insert({
-                  token: created.token,
-                  projectId: project,
-                  createdBy: member,
-                  createdAt: DateTime.toDateUtc(now),
-                  expiresAt: created.expiresAt
-                })
-              }`
-              return created
-            })).pipe(Effect.orDie)
-            return toLink(baseUrl, row)
-          }),
-
-        revoke: (member, project) =>
-          Effect.gen(function*() {
-            yield* projects.ownProject(member, project)
-            const now = DateTime.toDateUtc(yield* DateTime.now)
-            yield* sql`
-              UPDATE guide_link SET revoked_at = ${now}
-              WHERE project_id = ${project} AND revoked_at IS NULL AND expires_at > ${now}`.pipe(Effect.orDie)
-          }),
-
-        guide: (token) =>
-          Effect.gen(function*() {
-            const now = yield* DateTime.now
-            const rows = yield* sql<GuideRow>`
-              SELECT p.id AS project_id, p.name AS project_name, p.tracking_mode, e.name AS environment_name, e.key, e.allowed_origins
-              FROM guide_link g
-              JOIN project p ON p.id = g.project_id
-              LEFT JOIN environment e ON e.project_id = p.id
-              WHERE g.token = ${token} AND g.revoked_at IS NULL AND g.expires_at > ${DateTime.toDateUtc(now)}
-              -- production first, then other Environments by name
-              ORDER BY e.name <> ${PRODUCTION}, e.name`.pipe(Effect.orDie)
-            const [first] = rows
-            if (first === undefined) return Option.none()
-            const projectForms = yield* forms.byProject(first.projectId)
-            return Option.some({
-              forms: projectForms,
-              name: first.projectName,
-              trackingMode: first.trackingMode,
-              environments: rows.flatMap((row) =>
-                row.environmentName === null
-                  ? []
-                  : [{ name: row.environmentName, key: row.key!, allowedOrigins: row.allowedOrigins ?? [] }]
-              )
-            })
-          })
+      const state = Effect.fn("GuideLinks.state")(function*(member: MemberId, project: ProjectId, baseUrl: string) {
+        yield* projects.ownProject(member, project)
+        const now = yield* DateTime.now
+        const last = yield* latestLink(project).pipe(Effect.orDie)
+        if (Option.isNone(last)) return { live: null, ended: null }
+        const { expiresAt, revokedAt } = last.value
+        if (revokedAt !== null) return { live: null, ended: { reason: "revoked" as const, at: DateTime.fromDateUnsafe(revokedAt) } }
+        const expiry = DateTime.fromDateUnsafe(expiresAt)
+        if (DateTime.isGreaterThan(expiry, now)) return { live: toLink(baseUrl, last.value) }
+        return { live: null, ended: { reason: "expired" as const, at: expiry } }
       })
+
+      const getOrCreate = Effect.fn("GuideLinks.getOrCreate")(function*(member: MemberId, project: ProjectId, baseUrl: string) {
+        yield* projects.ownProject(member, project)
+        const now = yield* DateTime.now
+        // The Project row lock serializes concurrent copies, so they all get the same link.
+        const row = yield* sql.withTransaction(Effect.gen(function*() {
+          yield* sql`SELECT id FROM project WHERE id = ${project} FOR UPDATE`
+          const live = yield* latestLink(project, now)
+          if (Option.isSome(live)) return live.value
+          const created = {
+            token: makeToken(),
+            expiresAt: DateTime.toDateUtc(DateTime.addDuration(now, Duration.hours(GUIDE_LINK_LIFETIME_HOURS))),
+            revokedAt: null
+          }
+          yield* sql`INSERT INTO guide_link ${
+            sql.insert({
+              token: created.token,
+              projectId: project,
+              createdBy: member,
+              createdAt: DateTime.toDateUtc(now),
+              expiresAt: created.expiresAt
+            })
+          }`
+          return created
+        })).pipe(Effect.orDie)
+        return toLink(baseUrl, row)
+      })
+
+      const revoke = Effect.fn("GuideLinks.revoke")(function*(member: MemberId, project: ProjectId) {
+        yield* projects.ownProject(member, project)
+        const now = DateTime.toDateUtc(yield* DateTime.now)
+        yield* sql`
+          UPDATE guide_link SET revoked_at = ${now}
+          WHERE project_id = ${project} AND revoked_at IS NULL AND expires_at > ${now}`.pipe(Effect.orDie)
+      })
+
+      const guide = Effect.fn("GuideLinks.guide")(function*(token: string) {
+        const now = yield* DateTime.now
+        const rows = yield* sql<GuideRow>`
+          SELECT p.id AS project_id, p.name AS project_name, p.tracking_mode, e.name AS environment_name, e.key, e.allowed_origins
+          FROM guide_link g
+          JOIN project p ON p.id = g.project_id
+          LEFT JOIN environment e ON e.project_id = p.id
+          WHERE g.token = ${token} AND g.revoked_at IS NULL AND g.expires_at > ${DateTime.toDateUtc(now)}
+          -- production first, then other Environments by name
+          ORDER BY e.name <> ${PRODUCTION}, e.name`.pipe(Effect.orDie)
+        const [first] = rows
+        if (first === undefined) return Option.none<GuideProject>()
+        const projectForms = yield* forms.byProject(first.projectId)
+        return Option.some<GuideProject>({
+          forms: projectForms,
+          name: first.projectName,
+          trackingMode: first.trackingMode,
+          environments: rows.flatMap((row) =>
+            row.environmentName === null
+              ? []
+              : [{ name: row.environmentName, key: row.key!, allowedOrigins: row.allowedOrigins ?? [] }]
+          )
+        })
+      })
+
+      return GuideLinks.of({ state, getOrCreate, revoke, guide })
     })
   )
 }

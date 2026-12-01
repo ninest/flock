@@ -2,7 +2,7 @@
 // message on the clipboard that points a coding agent at the Project guide through a Guide link
 // (GLOSSARY.md, ADR 0007). The section shows whether that link is live, lets the owner Revoke it,
 // and says when it went down.
-import type { GuideLink, GuideLinkState, Project } from "@flock/shared"
+import type { GuideLink, GuideLinkEnded, Project } from "@flock/shared"
 import { DateTime } from "effect"
 import { useState } from "react"
 import { request } from "./api.ts"
@@ -40,15 +40,8 @@ const copy = async (text: string) => {
 }
 
 /** Why agents can't read the guide, or nothing when the Project never had a link. */
-const downMessage = (state: Extract<GuideLinkState, { live: null }>, now: number) => {
-  const [verb, at] = state.lastRevokedAt !== null
-    ? ["was revoked", state.lastRevokedAt]
-    : state.lastExpiredAt !== null
-    ? ["expired", state.lastExpiredAt]
-    : [null, null]
-  if (verb === null) return null
-  return `The guide link ${verb} ${formatTimeAgo(now - DateTime.toEpochMillis(at))}. Agents can't read it.`
-}
+const downMessage = ({ reason, at }: GuideLinkEnded, now: number) =>
+  `The Guide link ${reason === "revoked" ? "was revoked" : "expired"} ${formatTimeAgo(now - DateTime.toEpochMillis(at))}. Agents can't read it.`
 
 /** Hidden from viewers, who can't read the Project guide. */
 export const SetupPrompt = ({ project }: { project: Project }) =>
@@ -82,7 +75,7 @@ const OwnerSetupPrompt = ({ project }: { project: Project }) => {
     })
 
   const live = state?.live ?? null
-  const down = state && state.live === null ? downMessage(state, now) : null
+  const down = state && state.live === null && state.ended !== null ? downMessage(state.ended, now) : null
   return (
     <section className="settings-section" data-testid="setup-prompt">
       <h2>Setup prompt</h2>

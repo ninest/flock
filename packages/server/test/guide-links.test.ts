@@ -144,8 +144,7 @@ layer(Harness.layer({ publicUrl: BASE }))("Guide links", (it) => {
       assert.strictEqual(expired.response.headers.get("cache-control"), "no-store")
       assert.deepStrictEqual(yield* h.client.guideLinks.state({ params }), {
         live: null,
-        lastExpiredAt: link.expiresAt,
-        lastRevokedAt: null
+        ended: { reason: "expired", at: link.expiresAt }
       })
 
       const fresh = yield* h.client.guideLinks.getOrCreate({ params })
@@ -174,8 +173,7 @@ layer(Harness.layer({ publicUrl: BASE }))("Guide links", (it) => {
       const state = yield* h.client.guideLinks.state({ params })
       assert.deepStrictEqual(state, {
         live: null,
-        lastExpiredAt: null,
-        lastRevokedAt: DateTime.makeUnsafe("2026-07-01T10:30:00Z")
+        ended: { reason: "revoked", at: DateTime.makeUnsafe("2026-07-01T10:30:00Z") }
       })
 
       const fresh = yield* h.client.guideLinks.getOrCreate({ params })
@@ -191,15 +189,14 @@ layer(Harness.layer({ publicUrl: BASE }))("Guide links", (it) => {
       const project = yield* h.createProject({})
       const params = { projectId: project.id }
       yield* h.client.guideLinks.revoke({ params })
-      assert.deepStrictEqual(yield* h.client.guideLinks.state({ params }), { live: null, lastExpiredAt: null, lastRevokedAt: null })
+      assert.deepStrictEqual(yield* h.client.guideLinks.state({ params }), { live: null, ended: null })
 
       const link = yield* h.client.guideLinks.getOrCreate({ params })
       yield* TestClock.adjust("25 hours")
       yield* h.client.guideLinks.revoke({ params })
       assert.deepStrictEqual(yield* h.client.guideLinks.state({ params }), {
         live: null,
-        lastExpiredAt: link.expiresAt,
-        lastRevokedAt: null
+        ended: { reason: "expired", at: link.expiresAt }
       })
     }))
 
@@ -209,7 +206,7 @@ layer(Harness.layer({ publicUrl: BASE }))("Guide links", (it) => {
       const project = yield* h.createProject({})
       assert.deepStrictEqual(
         yield* h.client.guideLinks.state({ params: { projectId: project.id } }),
-        { live: null, lastExpiredAt: null, lastRevokedAt: null }
+        { live: null, ended: null }
       )
     }))
 

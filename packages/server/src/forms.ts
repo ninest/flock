@@ -126,7 +126,7 @@ export class Forms extends Context.Service<Forms, {
   ) => Effect.Effect<Form, ProjectNotFound | ProjectOwnerRequired | FormNotFound | FormInvalid>
   /** A Project's Form by URL name, without an access check (the caller has made one). */
   readonly byName: (project: ProjectId, name: string) => Effect.Effect<Form, FormNotFound>
-  /** A Project's Forms by URL name, private ones included, without an access check (the caller has made one). */
+  /** A Project's Forms ordered by URL name, private ones included, without an access check (the caller has made one). */
   readonly byProject: (project: ProjectId) => Effect.Effect<Array<Form>>
 }>()("flock/Forms") {
   static readonly layer = Layer.effect(

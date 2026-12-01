@@ -1,8 +1,9 @@
 // The guide for coding agents (GLOSSARY.md: Integration guide, Project guide). Its content is
 // Markdown in `guide/`, one file per section, with `{{NAME}}` markers for the Instance's base URL
 // and the Project's facts. Rendering is pure: content plus a description in, Markdown out.
-import { currentFields, exampleValues, type Form, type FormField, htmlSnippet } from "@flock/shared"
+import { currentFields, exampleValues, type Form, type FormField, htmlSnippet, PRODUCTION, type TrackingMode } from "@flock/shared"
 import { readFileSync } from "node:fs"
+import { trimSlash } from "./base-url.ts"
 
 /** One Environment of the Project a Project guide is for. */
 export interface GuideEnvironment {
@@ -20,7 +21,7 @@ export type GuideForm = Pick<Form, "name" | "label" | "visibility" | "moderation
  */
 export interface GuideProject {
   readonly name: string
-  readonly trackingMode: "cookieless" | "persistent"
+  readonly trackingMode: TrackingMode
   readonly environments: ReadonlyArray<GuideEnvironment>
   readonly forms: ReadonlyArray<GuideForm>
 }
@@ -64,8 +65,6 @@ const fill = (markdown: string, values: Record<string, string>) =>
     if (value === undefined) throw new Error(`Guide content uses an unknown marker ${marker}`)
     return value
   })
-
-const PRODUCTION = "production"
 
 /**
  * The key a Project guide gives for local development: the `dev` Environment's, else the first
@@ -119,11 +118,11 @@ ${thisProjectForms(project, baseUrl)}`
 const fieldType = (field: FormField) =>
   `\`${field.type}\`${field.maxLength === null ? "" : `, at most ${field.maxLength} characters`}`
 
-const yesNo = (value: boolean, strong = false) => value ? (strong ? "**yes**" : "yes") : "no"
+const yesNo = (value: boolean) => value ? "yes" : "no"
 
 const formSection = (form: GuideForm, productionKey: string, baseUrl: string) => {
   const fields = currentFields(form.fields).map((field) =>
-    `| \`${field.name}\` | ${fieldType(field)} | ${yesNo(field.required)} | ${yesNo(field.private, true)} |`
+    `| \`${field.name}\` | ${fieldType(field)} | ${yesNo(field.required)} | ${field.private ? "**yes**" : "no"} |`
   )
   const visibility = form.visibility === "public"
     ? "`public`: anyone can read its visible Submissions, without Private fields, through the read API"
@@ -135,7 +134,7 @@ const formSection = (form: GuideForm, productionKey: string, baseUrl: string) =>
     : "`show`: new Submissions are visible straight away"
   const redirect = form.redirectUrl === null
     ? "none: plain HTML posts go back to the page they came from"
-    : `\`${form.redirectUrl}\``
+    : `\`${inline(form.redirectUrl)}\``
   const submit = [
     `window.flock?.submit("${form.name}", ${JSON.stringify(exampleValues(form))})`,
     `  .then(({ id }) => { /* show a thank-you message */ })`,
@@ -180,8 +179,6 @@ const projectValues = (project: GuideProject) => ({
   TRACKING_MODE: project.trackingMode
 })
 
-const trimSlash = (url: string) => url.replace(/\/+$/, "")
-
 /** The guide as Markdown: a Project guide when `input.project` is given, otherwise the Integration guide. */
 export const renderGuide = (input: GuideInput, content: GuideContent = guideContent): string => {
   const baseUrl = trimSlash(input.baseUrl)
@@ -198,7 +195,7 @@ export const renderGuide = (input: GuideInput, content: GuideContent = guideCont
  * a Project, so guessing links teaches nobody anything.
  */
 export const renderGuideLinkGone = (input: { readonly baseUrl: string }): string =>
-  `# This guide link has expired
+  `# This Guide link has expired
 
 Guide links expire a day after they're made. Ask a Project owner for a new setup prompt: they copy it from the Flock Project's Settings.
 

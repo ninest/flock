@@ -16,18 +16,20 @@ export const GuideLink = Schema.Struct({
 })
 export type GuideLink = typeof GuideLink.Type
 
+/** How the most recent Guide link ended, and when: it expired, or an owner revoked it. */
+export const GuideLinkEnded = Schema.Struct({
+  reason: Schema.Literals(["expired", "revoked"]),
+  at: Schema.DateTimeUtcFromString
+})
+export type GuideLinkEnded = typeof GuideLinkEnded.Type
+
 /**
- * Whether the Project has a live Guide link. With none live, `lastExpiredAt` or `lastRevokedAt`
- * says how the most recent link ended (at most one is set), and both are null when the Project
- * never had one.
+ * Whether the Project has a live Guide link. With none live, `ended` says how the most recent link
+ * ended, and is null when the Project never had one.
  */
 export const GuideLinkState = Schema.Union([
   Schema.Struct({ live: GuideLink }),
-  Schema.Struct({
-    live: Schema.Null,
-    lastExpiredAt: Schema.NullOr(Schema.DateTimeUtcFromString),
-    lastRevokedAt: Schema.NullOr(Schema.DateTimeUtcFromString)
-  })
+  Schema.Struct({ live: Schema.Null, ended: Schema.NullOr(GuideLinkEnded) })
 ])
 export type GuideLinkState = typeof GuideLinkState.Type
 
