@@ -51,7 +51,7 @@ _Avoid_: Goal, conversion
 An Event Flock defines itself. Its name starts with `$`, which is reserved for Flock.
 
 **Pageview**:
-The Built-in event named `$pageview`, which the browser script sends automatically.
+The Built-in event named `$pageview`, which the browser script sends automatically the first time a page is visible. A page that is never shown, or that an automated browser loads, has none.
 
 **Event property**:
 A key-value pair attached to an Event, such as the URL or a custom field.
@@ -70,7 +70,11 @@ The Events of one Session in the order they happened, oldest first, so you can f
 _Avoid_: Journey, session replay, clickstream
 
 **Bounce**:
-A Session with a single Event. The bounce rate is the share of Sessions that are bounces, and the visit duration is the average time from a Session's first Event to its last. A page's bounce rate counts only the Sessions that entered on it.
+A Session with a single Pageview and no Custom events. The bounce rate is the share of Sessions that are bounces, and the visit duration is the average Engaged time of a Session. A page's bounce rate counts only the Sessions that entered on it.
+
+**Engaged time**:
+How long a page was visible in the foreground, added up over every stretch it was looked at. A page's time on page and a Session's visit duration are its Engaged time, so a visit of one page has a real length and a tab left in the background adds nothing.
+_Avoid_: Dwell time, time spent, wall time
 
 **Source**:
 Where a Session came from as the browser reports it: the referring domain of its first Pageview, or Direct when there is none.
