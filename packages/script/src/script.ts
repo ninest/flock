@@ -13,7 +13,15 @@
 //   mode. If the Project is cookieless now, it clears its keys and behaves as cookieless.
 // `flock.submit(form, values)` sends a Submission to a Form (not an Event, ADR 0006), with the page
 // URL and, in persistent mode, the Visitor ID; the server links it to that Visitor's Session.
+// A page's Pageview goes out the first time it is visible (never for a prerendered page or a
+// background tab nobody opens); Events tracked before then follow it. Engaged time (ADR 0008):
+// while visible, the script adds up the current Pageview's visible time and sends it as a
+// `$engagement` when the page is hidden or left and before an SPA route's next Pageview, if it is
+// at least a second since the last one.
+// Automated browsers (`navigator.webdriver`: Puppeteer, Playwright, Selenium) send nothing at all, and
+// `flock.submit` fails there as if Flock couldn't be reached.
 const tag = document.currentScript as HTMLScriptElement
+const automated = navigator.webdriver
 const key = tag.dataset.key
 const api = `${tag.dataset.api ?? new URL(tag.src).origin}/api`
 const endpoint = `${api}/ingest`
@@ -85,9 +93,10 @@ const ready = persistent
 const whenReady = (f: () => void) => (ready ? ready.then(f) : f())
 
 /** Sends one Event now; call it only once the Tracking mode is settled. */
-const post = (name: string, properties: Record<string, unknown>, $url = location.href) => {
+const post = (name: string, properties: Record<string, unknown>, $url = location.href, id = uuid()) => {
+  if (automated) return
   const distinct_id = persistent ? distinctId() : undefined
-  const event = { uuid: uuid(), name, distinct_id, properties: { ...properties, $url } }
+  const event = { uuid: id, name, distinct_id, properties: { ...properties, $url } }
   const body = JSON.stringify({ key, events: [event] })
   // A string body goes as text/plain, which needs no CORS preflight; keepalive lets it outlive
   // page unload. Not sendBeacon: browsers send that as a "ping", and EasyPrivacy blocks every
@@ -95,25 +104,57 @@ const post = (name: string, properties: Record<string, unknown>, $url = location
   fetch(endpoint, { method: "POST", body, keepalive: true }).catch(() => {})
 }
 
+/** Whether a person can see the page: not hidden in a background tab, and not being prerendered. */
+const visible = () => document.visibilityState == "visible" && !(document as { prerendering?: boolean }).prerendering
+/** The page has been visible, so its Pageview went out. Until then, Events wait in `waiting`. */
+let shown = false
+const waiting: Array<() => void> = []
+
 const send = (name: string, properties: Record<string, unknown> = {}) => {
   const $url = location.href
-  whenReady(() => post(name, properties, $url))
+  const event = () => whenReady(() => post(name, properties, $url))
+  shown ? event() : waiting.push(event)
 }
 
 let lastUrl: string | undefined
-const pageview = () => {
-  if (location.href === lastUrl) return
-  lastUrl = location.href
-  send("$pageview", { $referrer: document.referrer })
+/** The current Pageview's UUID. */
+let pageviewId: string | undefined
+/** Its visible time not sent yet, in ms, besides the stretch running since `visibleSince` (while visible). */
+let engaged = 0
+let visibleSince: number | undefined
+
+/** Adds the running stretch to `engaged`, and sends it as a `$engagement` once it is a second or more. */
+const engagement = () => {
+  const now = Date.now()
+  if (visibleSince != null) engaged += now - visibleSince
+  visibleSince = visible() ? now : undefined
+  if (engaged < 1000 || !pageviewId) return
+  const properties = { $pageview_id: pageviewId, $engaged_ms: Math.round(engaged) }
+  const $url = lastUrl
+  engaged = 0
+  whenReady(() => post("$engagement", properties, $url))
 }
 
-// SPA navigation: the app calls pushState; back and forward fire popstate.
+const pageview = () => {
+  if (location.href === lastUrl) return
+  engagement()
+  lastUrl = location.href
+  const $url = lastUrl
+  const id = pageviewId = uuid()
+  engaged = 0
+  visibleSince = Date.now()
+  whenReady(() => post("$pageview", { $referrer: document.referrer }, $url, id))
+}
+
+// SPA navigation: the app calls pushState; back and forward fire popstate. A page not shown yet
+// sends the URL it is on once it is.
+const navigated = () => shown && pageview()
 const pushState = history.pushState
 history.pushState = function (...args: Parameters<History["pushState"]>) {
   pushState.apply(this, args)
-  pageview()
+  navigated()
 }
-addEventListener("popstate", pageview)
+addEventListener("popstate", navigated)
 
 /** Identify options: `name` is the Display name, such as the person's username, shown instead of `id`. */
 export type IdentifyOptions = { name?: string }
@@ -161,7 +202,7 @@ const submit = (form: string, values: Record<string, unknown>): Promise<{ id: st
     throw Object.assign(new Error(message), { name: "FlockSubmitError", code, field })
   }
   return Promise.resolve(ready).then(() =>
-    fetch(`${api}/forms/${encodeURIComponent(key!)}/${encodeURIComponent(form)}/submissions`, {
+    automated ? fail("network", "Flock can't be reached") : fetch(`${api}/forms/${encodeURIComponent(key!)}/${encodeURIComponent(form)}/submissions`, {
       method: "POST",
       // text/plain, like Events: no CORS preflight. `_website` is the honeypot field (HONEYPOT_FIELD
       // in @flock/shared): people leave it empty, so the script does too.
@@ -185,4 +226,18 @@ declare global {
 }
 window.flock = { track: send, identify, reset, submit }
 
-pageview()
+/**
+ * On a visibility change: the first time the page is visible, its Pageview and then the Events tracked
+ * before; later, the Engaged time so far (counting starts again when it is shown).
+ */
+const changed = () => {
+  if (shown) return engagement()
+  if (!visible()) return
+  shown = true
+  pageview()
+  for (const event of waiting.splice(0)) event()
+}
+document.addEventListener("visibilitychange", changed)
+document.addEventListener("prerenderingchange", changed)
+addEventListener("pagehide", changed)
+changed()

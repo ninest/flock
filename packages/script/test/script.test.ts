@@ -441,3 +441,108 @@ describe("Submissions", () => {
     expect(await failure()).toMatchObject({ code: "network", field: undefined })
   })
 })
+
+describe("Automated browsers", () => {
+  it("send nothing: no Pageview, Custom event or Identify, and submit rejects without a request", async () => {
+    const site = await openPlayground(browser(), { mode: "persistent", automated: true })
+    await site.goto("/")
+    const error = await site.page.evaluate(() => {
+      window.flock.track("game_completed")
+      window.flock.identify("user-1", { name: "Ada" })
+      return window.flock.submit("subscribers", { email: "ada@example.com" }).then(() => null, (e: { code: string }) => e.code)
+    })
+    expect(error).toBe("network")
+    expect(await site.settledEvents()).toEqual([])
+    expect(site.submissions).toEqual([])
+  })
+})
+
+describe("Pages that aren't visible", () => {
+  it("a page opened hidden sends its Pageview once shown, and Custom events tracked meanwhile after it", async () => {
+    const site = await openPlayground(browser(), { hidden: true })
+    await site.goto("/pricing")
+    await site.page.evaluate(() => window.flock.track("plan_selected", { plan: "pro" }))
+    expect(await site.settledEvents()).toEqual([])
+    await site.setVisible(true)
+    const events = await site.waitForEvents(2)
+    expect(events.map((e) => [e.name, e.properties.$url])).toEqual([
+      ["$pageview", `${PLAYGROUND}/pricing`],
+      ["plan_selected", `${PLAYGROUND}/pricing`]
+    ])
+    expect(await site.settledEvents()).toHaveLength(2)
+  })
+
+  it("a page never shown sends no Pageview", async () => {
+    const site = await openPlayground(browser(), { hidden: true })
+    await site.goto("/")
+    await site.goto("/pricing")
+    expect(await site.settledEvents()).toEqual([])
+  })
+})
+
+describe("Engaged time", () => {
+  const engagements = (events: ReadonlyArray<{ name: string; properties: Record<string, unknown> }>) =>
+    events.filter((e) => e.name === "$engagement").map((e) => [e.properties.$pageview_id, e.properties.$engaged_ms, e.properties.$url])
+
+  it("hiding the page sends the visible time since the last $engagement for its Pageview", async () => {
+    const site = await openPlayground(browser())
+    await site.goto("/pricing")
+    const [pageview] = await site.waitForEvents(1)
+    await site.advance(30_000)
+    await site.setVisible(false)
+    await site.waitForEvents(2)
+    // Hidden time doesn't count; the next stretch does.
+    await site.advance(60_000)
+    await site.setVisible(true)
+    await site.advance(10_000)
+    await site.setVisible(false)
+    const events = await site.waitForEvents(3)
+    expect(engagements(events)).toEqual([
+      [pageview!.uuid, 30_000, `${PLAYGROUND}/pricing`],
+      [pageview!.uuid, 10_000, `${PLAYGROUND}/pricing`]
+    ])
+  })
+
+  it("sends nothing for a stretch under a second, and adds it to the next", async () => {
+    const site = await openPlayground(browser())
+    await site.goto("/pricing")
+    const [pageview] = await site.waitForEvents(1)
+    await site.advance(600)
+    await site.setVisible(false)
+    expect(await site.settledEvents()).toHaveLength(1)
+    await site.setVisible(true)
+    await site.advance(600)
+    await site.setVisible(false)
+    expect(engagements(await site.waitForEvents(2))).toEqual([[pageview!.uuid, 1200, `${PLAYGROUND}/pricing`]])
+  })
+
+  it("an SPA route change sends the old route's $engagement before the new route's Pageview", async () => {
+    const site = await openPlayground(browser())
+    await site.goto("/spa")
+    const [first] = await site.waitForEvents(1)
+    await site.advance(45_000)
+    await site.page.click("text=Settings")
+    const events = await site.waitForEvents(3)
+    expect(events.map((e) => [e.name, e.properties.$url])).toEqual([
+      ["$pageview", `${PLAYGROUND}/spa`],
+      ["$engagement", `${PLAYGROUND}/spa`],
+      ["$pageview", `${PLAYGROUND}/spa/settings`]
+    ])
+    expect(events[1]!.properties).toMatchObject({ $pageview_id: first!.uuid, $engaged_ms: 45_000 })
+    // The new route starts from zero.
+    await site.advance(5_000)
+    await site.setVisible(false)
+    expect(engagements(await site.waitForEvents(4)).at(-1)).toEqual([events[2]!.uuid, 5_000, `${PLAYGROUND}/spa/settings`])
+  })
+
+  it("in persistent mode, sends $engagement as the same Visitor as its Pageview", async () => {
+    const site = await openPlayground(browser(), { mode: "persistent" })
+    await site.goto("/pricing")
+    const [pageview] = await site.waitForEvents(1)
+    await site.advance(2_000)
+    await site.setVisible(false)
+    const [, engagement] = await site.waitForEvents(2)
+    expect(engagement).toMatchObject({ name: "$engagement", distinct_id: pageview!.distinct_id })
+    expect(pageview!.distinct_id).toEqual(expect.any(String))
+  })
+})

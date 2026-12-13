@@ -85,6 +85,13 @@ export interface Playground {
   readonly settledEvents: () => Promise<Array<SentEvent>>
   /** Opens a playground path in another tab on the same device; its Events are captured here too. */
   readonly openTab: (path: string) => Promise<Page>
+  /** Hides or shows the page, as switching tabs or apps does, firing `visibilitychange`. */
+  readonly setVisible: (visible: boolean) => Promise<void>
+  /**
+   * Moves the page's clock forward. It stands still otherwise, so Engaged time only builds up when a
+   * test says so.
+   */
+  readonly advance: (ms: number) => Promise<void>
 }
 
 export const openPlayground = async (
@@ -96,10 +103,32 @@ export const openPlayground = async (
     readonly projectMode?: TrackingMode
     /** localStorage entries the page starts with, e.g. a Visitor ID from an earlier visit. */
     readonly localStorage?: Record<string, string>
+    /**
+     * Leaves `navigator.webdriver` true, as Playwright sets it, like any automated browser. By default
+     * the page reports false, like a person's browser.
+     */
+    readonly automated?: boolean
+    /** Pages open hidden, as a link opened in a background tab does, until `setVisible(true)`. */
+    readonly hidden?: boolean
   } = {}
 ): Promise<Playground> => {
   const code = await builtScript()
   const context = await browser.newContext()
+  // The page's visibility, as the test sets it: Chromium shows every page, even a headless one.
+  await context.addInitScript(({ automated, hidden }) => {
+    if (!automated) Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false })
+    let visible = !hidden
+    Object.defineProperty(Document.prototype, "visibilityState", { get: () => (visible ? "visible" : "hidden") })
+    Object.defineProperty(Document.prototype, "hidden", { get: () => !visible })
+    Object.assign(window, {
+      setVisible: (next: boolean) => {
+        visible = next
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+      }
+    })
+  }, { automated: options.automated ?? false, hidden: options.hidden ?? false })
+  await context.clock.install({ time: new Date("2026-03-01T09:00:00Z") })
+  await context.clock.pauseAt(new Date("2026-03-01T09:00:01Z"))
   if (options.localStorage !== undefined) {
     await context.addInitScript((entries) => {
       for (const [name, value] of Object.entries(entries)) localStorage.setItem(name, value)
@@ -192,6 +221,12 @@ export const openPlayground = async (
       const tab = await newPage()
       await tab.goto(`${PLAYGROUND}${path}`)
       return tab
+    },
+    setVisible: async (visible) => {
+      await page.evaluate((v) => (window as unknown as { setVisible: (v: boolean) => void }).setVisible(v), visible)
+    },
+    advance: async (ms) => {
+      await context.clock.fastForward(ms)
     }
   }
 }
