@@ -10,7 +10,8 @@ Add this tag once per page. In a single-page app, put it in the root layout or `
 
 - `data-key` is the public key of an Environment (see below). Keys are public, since they ship in every page.
 - `data-mode` is the Project's Tracking mode, `cookieless` or `persistent` (see below). Leaving it out means `cookieless`.
-- The script sends a Pageview as soon as it runs. Events go to the origin the script came from, or to `data-api` if the tag sets it.
+- The script sends a Pageview as soon as the page is visible: at once for a normal page load, but a page opened in a background tab or prerendered waits until someone looks at it, and Custom events tracked meanwhile follow its Pageview. Events go to the origin the script came from, or to `data-api` if the tag sets it.
+- In automated browsers (`navigator.webdriver` is true, as in Playwright, Puppeteer and Selenium) the script sends nothing at all, and `flock.submit` rejects with `network`. To check an integration from an automated browser, make `navigator.webdriver` false first (Playwright: `addInitScript` that redefines it), or watch the requests in a normal browser.
 
 The script reads its settings from its own tag (`document.currentScript`), so it must be loaded as a plain classic `<script src>`. Bundling it, importing it or loading it with `type="module"` doesn't work. Inserting the tag from your own code does work, for example to skip it when the visitor has opted out:
 

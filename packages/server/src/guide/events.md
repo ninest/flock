@@ -2,7 +2,11 @@
 
 ### Pageviews
 
-The script sends a Pageview on load and on single-page navigation (see Setup). Don't send them yourself; only add Custom events.
+The script sends a Pageview when the page is first visible and on single-page navigation (see Setup). Don't send them yourself; only add Custom events.
+
+### Engaged time
+
+The script also measures how long each page is visible in the foreground and sends it as `$engagement` Built-in events: when the page is hidden or left, and before a single-page navigation's next Pageview. The dashboard shows it as visit duration and time on page. Sessions with no `$engagement` (such as Events sent only from a backend) have no duration, rather than 0. Don't send `$engagement` yourself.
 
 ### Custom events
 
@@ -17,7 +21,7 @@ The script adds the page's URL to every Event, gives it a unique ID and sends it
 ### Event names
 
 - Not empty, at most 200 characters.
-- Names starting with `$` are reserved for Flock's Built-in events (`$pageview`, `$identify`) and are refused.
+- Names starting with `$` are reserved for Flock's Built-in events (`$pageview`, `$identify`, `$engagement`) and are refused.
 
 ### Event properties
 
