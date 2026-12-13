@@ -14,6 +14,18 @@ import { ANON_DISTINCT_ID, displayNameOf, ENGAGEMENT, eventTime, IDENTIFY, isBot
 import { Sessions } from "./sessions.ts"
 import { type VisitorId, Visitors } from "./visitors.ts"
 
+/** One stored Event, as Ingest inserts it. */
+interface EventRow {
+  readonly environmentId: string
+  readonly uuid: string
+  readonly name: string
+  readonly ts: Date
+  readonly receivedAt: Date
+  readonly visitorId: VisitorId
+  readonly sessionId: string
+  readonly properties: unknown
+}
+
 interface ValidEvent {
   readonly event: IngestEvent
   /** The Event time: the client timestamp if recent enough, else the receive time. */
@@ -69,7 +81,7 @@ export class Ingest extends Context.Service<Ingest, {
 
       /**
        * Stores Events whose UUID is new to the Environment; returns how many distinct Events
-       * it got. The event table is partitioned by day, so uniqueness lives in event_uuid,
+       * it got, besides dropped `$engagement`s. The event table is partitioned by day, so uniqueness lives in event_uuid,
        * written in the same transaction (ADR 0004). Repeated Events never reach Sessions.
        * In persistent Tracking mode, the batch's new Identify Events are applied first, so every
        * Event in it (and the device's earlier ones) counts as the identified Visitor.
@@ -94,11 +106,12 @@ export class Ingest extends Context.Service<Ingest, {
           const uuids = Arr.map(Arr.fromIterable(byUuid), ([uuid, { ts }]) => ({ environmentId, uuid, ts: DateTime.toDateUtc(ts) }))
           if (!Arr.isArrayNonEmpty(uuids)) return 0
           for (const { ts } of byUuid.values()) yield* partitions.ensureDay(ts)
-          yield* sql.withTransaction(Effect.gen(function*() {
-            const fresh = yield* sql<{ uuid: string }>`
+          const dropped = yield* sql.withTransaction(Effect.gen(function*() {
+            const fresh = new Set((yield* sql<{ uuid: string }>`
               INSERT INTO event_uuid ${sql.insert(uuids)}
-              ON CONFLICT DO NOTHING RETURNING uuid`
-            const events = fresh.map(({ uuid }) => ({ uuid, ...byUuid.get(uuid)! }))
+              ON CONFLICT DO NOTHING RETURNING uuid`).map(({ uuid }) => uuid))
+            // In the order they were sent, so a Pageview comes before the `$engagement`s that measure it.
+            const events = Arr.filter(Arr.fromIterable(byUuid), ([uuid]) => fresh.has(uuid)).map(([uuid, e]) => ({ uuid, ...e }))
             if (projectId !== undefined) {
               for (const { event, ts } of events) {
                 if (event.name !== IDENTIFY) continue
@@ -109,58 +122,38 @@ export class Ingest extends Context.Service<Ingest, {
             // A late Event can join Sessions into one (see Sessions.assign): their stored Events
             // move to it here, and `joinedInto` does the same for this batch's rows below.
             const joinedInto = new Map<string, string>()
-            const assigned: Array<{
-              readonly environmentId: string
-              readonly uuid: string
-              readonly name: string
-              readonly ts: Date
-              readonly receivedAt: Date
-              readonly visitorId: VisitorId
-              readonly sessionId: string
-              readonly properties: ReturnType<typeof sql.json>
-            }> = []
-            /**
-             * The Visitor and Session of the Pageview with this UUID, assigned earlier in the batch or stored
-             * (found through the day `event_uuid` records); undefined if Flock never received it.
-             */
-            const pageviewOf = (uuid: string) =>
-              Effect.gen(function*() {
-                const inBatch = assigned.find((row) => row.uuid === uuid && row.name === PAGEVIEW)
-                if (inBatch) return { visitorId: inBatch.visitorId, sessionId: survivingSession(inBatch.sessionId) }
-                const [known] = yield* sql<{ ts: Date | null }>`
-                  SELECT ts FROM event_uuid WHERE environment_id = ${environmentId} AND uuid = ${uuid}`
-                if (!known?.ts) return undefined
-                const [stored] = yield* sql<{ visitorId: VisitorId | null; sessionId: string | null }>`
-                  SELECT visitor_id, session_id FROM event
-                  WHERE environment_id = ${environmentId} AND ts = ${known.ts} AND uuid = ${uuid} AND name = ${PAGEVIEW}`
-                return stored?.visitorId && stored.sessionId ? { visitorId: stored.visitorId, sessionId: stored.sessionId } : undefined
-              })
             /** The Session that `sessionId` is part of by the end of the batch, following every join after it was assigned. */
             const survivingSession = (sessionId: string): string => {
               const joined = joinedInto.get(sessionId)
               return joined === undefined ? sessionId : survivingSession(joined)
             }
+            const assigned: Array<EventRow> = []
+            /** `$engagement`s whose Pageview Flock never received. */
+            const dropped: Array<string> = []
+            /** The Visitor and Session of the Pageview with this UUID: assigned earlier in the batch, or stored. */
+            const pageviewOf = (pageviewId: string) => {
+              const inBatch = assigned.find((row) => row.uuid === pageviewId && row.name === PAGEVIEW)
+              return inBatch
+                ? Effect.succeed({ visitorId: inBatch.visitorId, sessionId: survivingSession(inBatch.sessionId) })
+                : sessions.ofPageview({ environmentId, pageviewId })
+            }
             for (const { event, ts, uuid } of events) {
-              let visitorId: VisitorId
-              let sessionId: string
-              if (event.name === ENGAGEMENT) {
-                // A `$engagement` belongs to its Pageview's Visitor and Session, extending it, and never
-                // starts a Session: without a known Pageview it is dropped (ADR 0008).
-                const pageview = yield* pageviewOf((event.properties![PAGEVIEW_ID] as string).toLowerCase())
-                if (pageview === undefined) continue
-                ;({ sessionId, visitorId } = pageview)
-                yield* sessions.extend({ environmentId, visitorId, sessionId, at: ts })
-              } else {
-                visitorId = yield* visitorOf(event)
-                const assignment = yield* sessions.assign({ environmentId, visitorId, at: ts })
-                sessionId = assignment.sessionId
-                const { absorbed } = assignment
-                if (absorbed.length > 0) {
-                  for (const id of absorbed) joinedInto.set(id, sessionId)
-                  yield* sql`
-                    UPDATE event SET session_id = ${sessionId}
-                    WHERE environment_id = ${environmentId} AND session_id IN ${sql.in(absorbed)}`
-                }
+              // A `$engagement` belongs to its Pageview's Visitor and Session, which it may join with others
+              // but never starts: without a known Pageview it is dropped (ADR 0008).
+              const pageview = event.name === ENGAGEMENT
+                ? yield* pageviewOf((event.properties![PAGEVIEW_ID] as string).toLowerCase())
+                : undefined
+              if (event.name === ENGAGEMENT && pageview === undefined) {
+                dropped.push(uuid)
+                continue
+              }
+              const visitorId = pageview?.visitorId ?? (yield* visitorOf(event))
+              const { absorbed, sessionId } = yield* sessions.assign({ environmentId, visitorId, at: ts, within: pageview?.sessionId })
+              if (absorbed.length > 0) {
+                for (const id of absorbed) joinedInto.set(id, sessionId)
+                yield* sql`
+                  UPDATE event SET session_id = ${sessionId}
+                  WHERE environment_id = ${environmentId} AND session_id IN ${sql.in(absorbed)}`
               }
               assigned.push({
                 environmentId,
@@ -175,8 +168,13 @@ export class Ingest extends Context.Service<Ingest, {
             }
             const rows = assigned.map((row) => ({ ...row, sessionId: survivingSession(row.sessionId) }))
             if (Arr.isArrayNonEmpty(rows)) yield* sql`INSERT INTO event ${sql.insert(rows)}`
+            // Forgotten like a bot's Events, so the same `$engagement` counts if it is sent again later.
+            if (Arr.isArrayNonEmpty(dropped)) {
+              yield* sql`DELETE FROM event_uuid WHERE environment_id = ${environmentId} AND uuid IN ${sql.in(dropped)}`
+            }
+            return dropped.length
           }))
-          return uuids.length
+          return uuids.length - dropped
         })
 
       const send = Effect.fn("Ingest.send")(function*(batch: IngestBatch, request: RequestContext) {

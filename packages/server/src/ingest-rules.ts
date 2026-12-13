@@ -107,15 +107,17 @@ export const isBot = (userAgent: string | undefined) => userAgent !== undefined 
 /** Built-in events a client may send. Every other name starting with `$` is reserved. */
 export const BUILT_IN_EVENTS: ReadonlySet<string> = new Set(["$pageview", "$identify", "$engagement"])
 
+/** The Pageview: the browser script sends it the first time a page is visible. */
 export const PAGEVIEW = "$pageview"
 
 /**
  * Engaged time (ADR 0008): the browser script sends this Built-in event when a page is hidden or
- * left, with `$pageview_id`, the UUID of the Pageview it measures, and `$engaged_ms`, the whole
- * milliseconds that Pageview was visible since the script's last `$engagement` for it.
+ * left, and before an SPA route's next Pageview.
  */
 export const ENGAGEMENT = "$engagement"
+/** On a `$engagement`: the UUID of the Pageview it measures. */
 export const PAGEVIEW_ID = "$pageview_id"
+/** On a `$engagement`: the whole milliseconds its Pageview was visible since the last `$engagement` for it. */
 export const ENGAGED_MS = "$engaged_ms"
 
 /** One `$engagement` carries at most a day of Engaged time. */

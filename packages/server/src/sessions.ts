@@ -13,6 +13,17 @@ export interface SessionInput {
   readonly visitorId: VisitorId
   /** The Event's timestamp. */
   readonly at: DateTime.Utc
+  /**
+   * A Session the Event belongs to whatever its time, as a `$engagement` belongs to its Pageview's
+   * (ADR 0008): it is joined with the Sessions within 30 minutes of `at`, and no Session is started.
+   */
+  readonly within?: string | undefined
+}
+
+/** Where a stored Pageview is: its Visitor and Session. */
+export interface PageviewPlace {
+  readonly visitorId: VisitorId
+  readonly sessionId: string
 }
 
 export interface SessionAssignment {
@@ -31,10 +42,10 @@ export class Sessions extends Context.Service<Sessions, {
    */
   readonly assign: (input: SessionInput) => Effect.Effect<SessionAssignment, SqlError>
   /**
-   * Extends a Session's activity to `at`, for an Event that belongs to it whatever its time, such
-   * as a `$engagement` (ADR 0008). It never starts or joins Sessions.
+   * The Visitor and Session of the stored Pageview with this UUID, found through the day `event_uuid`
+   * records for it; undefined if Flock never received it (or it predates that record).
    */
-  readonly extend: (input: SessionInput & { readonly sessionId: string }) => Effect.Effect<void, SqlError>
+  readonly ofPageview: (input: { readonly environmentId: string; readonly pageviewId: string }) => Effect.Effect<PageviewPlace | undefined, SqlError>
   /** Deletes every Session in these Environments (with their Events, by Ingest). */
   readonly deleteAll: (environmentIds: ReadonlyArray<string>) => Effect.Effect<void, SqlError>
 }>()("flock/Sessions") {
@@ -50,8 +61,9 @@ export class Sessions extends Context.Service<Sessions, {
         const [open, ...bridged] = yield* sql<{ id: string }>`
           SELECT id FROM session
           WHERE environment_id = ${input.environmentId} AND visitor_id = ${input.visitorId}
-            AND last_seen_at >= ${at}::timestamptz - make_interval(mins => ${SESSION_TIMEOUT_MINUTES})
-            AND started_at <= ${at}::timestamptz + make_interval(mins => ${SESSION_TIMEOUT_MINUTES})
+            AND ((last_seen_at >= ${at}::timestamptz - make_interval(mins => ${SESSION_TIMEOUT_MINUTES})
+              AND started_at <= ${at}::timestamptz + make_interval(mins => ${SESSION_TIMEOUT_MINUTES}))
+              ${input.within === undefined ? sql`` : sql`OR id = ${input.within}`})
           ORDER BY started_at, id`
         if (open) {
           const absorbed = bridged.map((session) => session.id)
@@ -76,20 +88,24 @@ export class Sessions extends Context.Service<Sessions, {
         return { sessionId: id, absorbed: [] }
       }, (effect) => sql.withTransaction(effect))
 
-      const extend = Effect.fn("Sessions.extend")(function*(input: SessionInput & { readonly sessionId: string }) {
-        const at = DateTime.toDateUtc(input.at)
-        yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.environmentId}:${input.visitorId}`}, 0))`
-        yield* sql`
-          UPDATE session SET started_at = least(started_at, ${at}), last_seen_at = greatest(last_seen_at, ${at})
-          WHERE id = ${input.sessionId}`
-      }, (effect) => sql.withTransaction(effect))
+      const ofPageview = Effect.fn("Sessions.ofPageview")(function*(input: { readonly environmentId: string; readonly pageviewId: string }) {
+        const { environmentId, pageviewId } = input
+        const [known] = yield* sql<{ ts: Date | null }>`
+          SELECT ts FROM event_uuid WHERE environment_id = ${environmentId} AND uuid = ${pageviewId}`
+        if (!known?.ts) return undefined
+        // The Pageview's own timestamp picks its day partition.
+        const [stored] = yield* sql<{ visitorId: VisitorId | null; sessionId: string | null }>`
+          SELECT visitor_id, session_id FROM event
+          WHERE environment_id = ${environmentId} AND ts = ${known.ts} AND uuid = ${pageviewId} AND name = '$pageview'`
+        return stored?.visitorId && stored.sessionId ? { visitorId: stored.visitorId, sessionId: stored.sessionId } : undefined
+      })
 
       const deleteAll = (environmentIds: ReadonlyArray<string>) =>
         environmentIds.length === 0
           ? Effect.void
           : sql`DELETE FROM session WHERE environment_id IN ${sql.in(environmentIds)}`.pipe(Effect.asVoid)
 
-      return Sessions.of({ assign, extend, deleteAll })
+      return Sessions.of({ assign, ofPageview, deleteAll })
     })
   )
 }

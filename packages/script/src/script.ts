@@ -124,7 +124,7 @@ let engaged = 0
 let visibleSince: number | undefined
 
 /** Adds the running stretch to `engaged`, and sends it as a `$engagement` once it is a second or more. */
-const engagement = () => {
+const sendEngagedTime = () => {
   const now = Date.now()
   if (visibleSince != null) engaged += now - visibleSince
   visibleSince = visible() ? now : undefined
@@ -137,24 +137,24 @@ const engagement = () => {
 
 const pageview = () => {
   if (location.href === lastUrl) return
-  engagement()
+  sendEngagedTime()
   lastUrl = location.href
   const $url = lastUrl
   const id = pageviewId = uuid()
   engaged = 0
-  visibleSince = Date.now()
+  visibleSince = visible() ? Date.now() : undefined
   whenReady(() => post("$pageview", { $referrer: document.referrer }, $url, id))
 }
 
 // SPA navigation: the app calls pushState; back and forward fire popstate. A page not shown yet
 // sends the URL it is on once it is.
-const navigated = () => shown && pageview()
+const routeChanged = () => shown && pageview()
 const pushState = history.pushState
 history.pushState = function (...args: Parameters<History["pushState"]>) {
   pushState.apply(this, args)
-  navigated()
+  routeChanged()
 }
-addEventListener("popstate", navigated)
+addEventListener("popstate", routeChanged)
 
 /** Identify options: `name` is the Display name, such as the person's username, shown instead of `id`. */
 export type IdentifyOptions = { name?: string }
@@ -230,14 +230,14 @@ window.flock = { track: send, identify, reset, submit }
  * On a visibility change: the first time the page is visible, its Pageview and then the Events tracked
  * before; later, the Engaged time so far (counting starts again when it is shown).
  */
-const changed = () => {
-  if (shown) return engagement()
+const visibilityChanged = () => {
+  if (shown) return sendEngagedTime()
   if (!visible()) return
   shown = true
   pageview()
   for (const event of waiting.splice(0)) event()
 }
-document.addEventListener("visibilitychange", changed)
-document.addEventListener("prerenderingchange", changed)
-addEventListener("pagehide", changed)
-changed()
+document.addEventListener("visibilitychange", visibilityChanged)
+document.addEventListener("prerenderingchange", visibilityChanged)
+addEventListener("pagehide", visibilityChanged)
+visibilityChanged()

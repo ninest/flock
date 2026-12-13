@@ -144,6 +144,14 @@ export class Queries extends Context.Service<Queries, {
       })
 
     /**
+     * Engaged time (ADR 0008): `$engagement` events belong to the Pageview they measure, so they never
+     * count as Events of their own: `notEngagement` leaves them out, and `engagedSeconds` sums the
+     * Engaged time of the `$engagement` rows it runs over.
+     */
+    const notEngagement = sql`name <> '$engagement'`
+    const engagedSeconds = sql`(sum((properties ->> '$engaged_ms')::bigint) / 1000.0)::float8`
+
+    /**
      * Over one Session's Events: `pageviews`, `custom` (Custom events, every name not starting with `$`)
      * and `engaged`, its Engaged time in seconds: the sum of its `$engagement` events, null without any.
      */
@@ -154,14 +162,16 @@ export class Queries extends Context.Service<Queries, {
 
     /**
      * CTE `scoped`: the Environment's Events in the range that match the filters (only Custom
-     * events with `customOnly`), with `bucket`, their local bucket start.
+     * events with `customOnly`), with `bucket`, their local bucket start. `$engagement` is left out:
+     * a Session counts in the range of its Pageviews and Custom events, and its Engaged time is read
+     * from all its Events.
      */
     const scopedEvents = (scope: ReportScope, options: { readonly customOnly?: boolean } = {}) => sql`
       scoped AS (
         SELECT e.*, date_trunc(${scope.range.interval}, e.ts AT TIME ZONE ${scope.range.timeZone}) AS bucket
         FROM event e
         WHERE e.environment_id = ${scope.environmentId}
-          ${options.customOnly ? sql`AND e.name NOT LIKE '$%'` : sql``}
+          AND ${options.customOnly ? sql`e.name NOT LIKE '$%'` : notEngagement}
           AND ${inScope(scope)}
       )`
 
@@ -273,7 +283,7 @@ export class Queries extends Context.Service<Queries, {
 
     /** Per Pageview of the Sessions in scope with any `$engagement`: `pageview_id` (its UUID as text) and `engaged`, its Engaged time in seconds. */
     const engagedPageviews = (environmentId: EnvironmentId) => sql`
-      SELECT properties ->> '$pageview_id' AS pageview_id, (sum((properties ->> '$engaged_ms')::bigint) / 1000.0)::float8 AS engaged
+      SELECT properties ->> '$pageview_id' AS pageview_id, ${engagedSeconds} AS engaged
       FROM event WHERE ${ofScopedSessions(environmentId)} AND name = '$engagement'
       GROUP BY 1`
 
@@ -720,11 +730,10 @@ export class Queries extends Context.Service<Queries, {
           SELECT e.uuid, e.name, e.ts, e.properties, e.matches_filters, g.engaged
           FROM (
             SELECT uuid, name, ts, received_at, properties, ${matchesFilters(sql, filters)} AS matches_filters FROM event
-            WHERE environment_id = ${environment.id} AND session_id = ${sessionId} AND name <> '$engagement'
+            WHERE environment_id = ${environment.id} AND session_id = ${sessionId} AND ${notEngagement}
           ) e
           LEFT JOIN (
-            SELECT properties ->> '$pageview_id' AS pageview_id,
-                   (sum((properties ->> '$engaged_ms')::bigint) / 1000.0)::float8 AS engaged
+            SELECT properties ->> '$pageview_id' AS pageview_id, ${engagedSeconds} AS engaged
             FROM event
             WHERE environment_id = ${environment.id} AND session_id = ${sessionId} AND name = '$engagement'
             GROUP BY 1
@@ -757,8 +766,8 @@ export class Queries extends Context.Service<Queries, {
 
     // Visitors (persistent Tracking mode).
 
-    /** `events`: the Event count, without `$engagement`, which belongs to its Pageview (ADR 0008). */
-    const countedEvents = sql`count(*) FILTER (WHERE name <> '$engagement')::int AS events`
+    /** `events`: the Event count, without `$engagement`. */
+    const countedEvents = sql`count(*) FILTER (WHERE ${notEngagement})::int AS events`
 
     /** The persistent-mode access check, then VisitorNotFound unless the Visitor has an Event in the Environment. */
     const checkVisitor = (request: VisitorRequest<unknown>) =>
@@ -870,14 +879,14 @@ export class Queries extends Context.Service<Queries, {
           LEFT JOIN (
             SELECT (ts AT TIME ZONE ${timeZone})::date AS day, count(*) AS events
             FROM event
-            WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId} AND name <> '$engagement'
+            WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId} AND ${notEngagement}
               AND ts >= (${firstDay}::date::timestamp AT TIME ZONE ${timeZone})
             GROUP BY 1
           ) c ON c.day = d.day::date
           ORDER BY d.day`
         const eventNames = yield* sql<{ readonly name: string; readonly count: number }>`
           SELECT name, count(*)::int AS count FROM event
-          WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId} AND name <> '$engagement'
+          WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId} AND ${notEngagement}
           GROUP BY name
           ORDER BY count DESC, name`
         return {

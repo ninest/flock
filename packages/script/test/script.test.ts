@@ -546,3 +546,20 @@ describe("Engaged time", () => {
     expect(pageview!.distinct_id).toEqual(expect.any(String))
   })
 })
+
+describe("Engaged time while hidden", () => {
+  it("an SPA route change while the page is hidden counts no time until it is shown", async () => {
+    const site = await openPlayground(browser())
+    await site.goto("/spa")
+    await site.waitForEvents(1)
+    await site.setVisible(false)
+    await site.page.evaluate(() => history.pushState({}, "", "/spa/settings"))
+    const [, settings] = await site.waitForEvents(2)
+    await site.advance(60_000)
+    await site.setVisible(true)
+    await site.advance(3_000)
+    await site.setVisible(false)
+    const events = await site.waitForEvents(3)
+    expect(events.at(-1)).toMatchObject({ name: "$engagement", properties: { $pageview_id: settings!.uuid, $engaged_ms: 3_000 } })
+  })
+})

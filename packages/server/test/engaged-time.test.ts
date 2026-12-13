@@ -182,4 +182,73 @@ layer(Harness.layer())("Engaged time", (it) => {
       ], { ip: "198.51.100.1" })
       assert.deepStrictEqual([result.accepted, result.rejected.map((r) => r.index)], [2, [1, 2, 3, 4, 5, 6]])
     }))
+
+  it.effect("a $engagement that stretches its Session over a later one joins them, as any Event within 30 minutes does", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const send = (...events: ReadonlyArray<IngestEvent>) => h.ingest(production!.key, events, { ip: "198.51.100.1" })
+      // /a at 09:00, /b at 09:35 (another tab, a new Session), then /a's Engaged time arrives at 09:45.
+      const a = visit("/a")
+      yield* at("2026-03-01T09:00:00Z")
+      yield* send(a)
+      yield* at("2026-03-01T09:35:00Z")
+      yield* send(visit("/b"))
+      assert.strictEqual((yield* h.sessions(production!.id, day)).sessions.length, 2)
+      yield* at("2026-03-01T09:45:00Z")
+      yield* send(engagement(a, 40 * 60))
+
+      const { sessions } = yield* h.sessions(production!.id, day)
+      assert.deepStrictEqual(sessions.map((s) => [s.entryPage, s.lastPage, s.events, s.duration]), [["/a", "/b", 2, 2400]])
+      const { timeline } = yield* h.session(production!.id, sessions[0]!.id)
+      assert.deepStrictEqual(timeline.map((e) => [e.properties.$url, e.engagedTime]), [
+        ["https://example.com/a", 2400],
+        ["https://example.com/b", null]
+      ])
+    }))
+
+  it.effect("a $engagement dropped for an unknown Pageview isn't accepted, so a retry after the Pageview arrives counts", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const send = (...events: ReadonlyArray<IngestEvent>) => h.ingest(production!.key, events, { ip: "198.51.100.1" })
+      const article = visit("/article")
+      const early = engagement(article, 15)
+      yield* at("2026-03-01T09:00:00Z")
+      assert.deepStrictEqual(yield* send(early), { accepted: 0, rejected: [] })
+      yield* send(article)
+      yield* at("2026-03-01T09:00:30Z")
+      assert.deepStrictEqual(yield* send(early), { accepted: 1, rejected: [] })
+      assert.strictEqual((yield* h.overview(production!.id, day)).totals.visitDuration, 15)
+    }))
+
+  it.effect("a Session counts in the range of its Pageviews, not of a $engagement that arrives after the range ends", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const send = (...events: ReadonlyArray<IngestEvent>) => h.ingest(production!.key, events, { ip: "198.51.100.1" })
+      const late = visit("/late")
+      yield* at("2026-02-28T23:55:00Z")
+      yield* send(late)
+      yield* at("2026-03-01T00:10:00Z")
+      yield* send(engagement(late, 15 * 60))
+
+      const { totals } = yield* h.overview(production!.id, day)
+      assert.deepStrictEqual([totals.visitors, totals.pageviews, totals.sessions, totals.visitDuration], [0, 0, 0, null])
+      assert.deepStrictEqual((yield* h.sessions(production!.id, day)).sessions, [])
+      const before = yield* h.overview(production!.id, { period: "custom", from: "2026-02-28", to: "2026-02-28" })
+      assert.deepStrictEqual([before.totals.sessions, before.totals.visitDuration], [1, 900])
+    }))
+
+  it.effect("Custom event reports leave out $engagement", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const article = visit("/article")
+      yield* at("2026-03-01T09:00:00Z")
+      yield* h.ingest(production!.key, [article, engagement(article, 30), customEvent("signup")], { ip: "198.51.100.1" })
+
+      const list = yield* h.client.customEvents.list({ params: { environmentId: production!.id }, query: day })
+      assert.deepStrictEqual(list.events.map((e) => e.name), ["signup"])
+    }))
 })
