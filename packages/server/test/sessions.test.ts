@@ -34,7 +34,7 @@ layer(Harness.layer({ geoIp: { "198.51.100.1": "DE", "198.51.100.2": "FR" } }))(
           {
             startedAt: "2026-03-01T10:00:00.000Z",
             lastSeenAt: "2026-03-01T10:00:00.000Z",
-            duration: 0,
+            duration: null,
             events: 1,
             bounce: true,
             entryPage: "/blog",
@@ -48,7 +48,7 @@ layer(Harness.layer({ geoIp: { "198.51.100.1": "DE", "198.51.100.2": "FR" } }))(
           {
             startedAt: "2026-03-01T09:00:00.000Z",
             lastSeenAt: "2026-03-01T09:03:30.000Z",
-            duration: 210,
+            duration: null,
             events: 3,
             bounce: false,
             entryPage: "/",
@@ -172,7 +172,7 @@ layer(Harness.layer({ geoIp: { "198.51.100.1": "DE" } }))("Session timeline", (i
           id: summary!.id,
           startedAt: "2026-03-01T09:00:00.000Z",
           lastSeenAt: "2026-03-01T09:01:00.000Z",
-          duration: 60,
+          duration: null,
           events: 3,
           bounce: false,
           entryPage: "/",
@@ -393,7 +393,13 @@ layer(Harness.layer())("A late Event that bridges two Sessions", (it) => {
       const details = yield* Effect.forEach(sessions, (s) => h.session(environmentId, s.id))
       const { totals } = yield* h.overview(environmentId, day)
       return {
-        sessions: sessions.map(({ id: _, startedAt, lastSeenAt, ...rest }) => ({ startedAt: iso(startedAt), lastSeenAt: iso(lastSeenAt), ...rest })),
+        // `span`: seconds from the first Event to the last (no Engaged time is sent here, so `duration` is null).
+        sessions: sessions.map(({ id: _, startedAt, lastSeenAt, ...rest }) => ({
+          startedAt: iso(startedAt),
+          lastSeenAt: iso(lastSeenAt),
+          span: (Date.parse(iso(lastSeenAt)) - Date.parse(iso(startedAt))) / 1000,
+          ...rest
+        })),
         timelines: details.map((d) => d.timeline.map((e) => [iso(e.timestamp), e.properties.$url])),
         linked: details.map((d) => [d.earlierSessionId !== null, d.laterSessionId !== null]),
         totals: { sessions: totals.sessions, bounceRate: totals.bounceRate, visitDuration: totals.visitDuration }
@@ -419,7 +425,7 @@ layer(Harness.layer())("A late Event that bridges two Sessions", (it) => {
       yield* h.ingest(late!.key, [stamped("10:30", visit("https://example.com/pricing"))], request)
 
       const joined = yield* reported(h, late!.id)
-      assert.deepStrictEqual(joined.sessions.map((s) => [s.startedAt, s.lastSeenAt, s.duration, s.events, s.bounce, s.entryPage, s.lastPage]), [
+      assert.deepStrictEqual(joined.sessions.map((s) => [s.startedAt, s.lastSeenAt, s.span, s.events, s.bounce, s.entryPage, s.lastPage]), [
         ["2026-03-01T10:00:00.000Z", "2026-03-01T11:00:00.000Z", 3600, 3, false, "/", "/signup"]
       ])
       assert.deepStrictEqual(joined.timelines, [[
@@ -427,7 +433,7 @@ layer(Harness.layer())("A late Event that bridges two Sessions", (it) => {
         ["2026-03-01T10:30:00.000Z", "https://example.com/pricing"],
         ["2026-03-01T11:00:00.000Z", "https://example.com/signup"]
       ]])
-      assert.deepStrictEqual(joined.totals, { sessions: 1, bounceRate: 0, visitDuration: 3600 })
+      assert.deepStrictEqual(joined.totals, { sessions: 1, bounceRate: 0, visitDuration: null })
       assert.deepStrictEqual(joined, yield* reported(h, inOrder!.id))
     }))
 
@@ -444,14 +450,14 @@ layer(Harness.layer())("A late Event that bridges two Sessions", (it) => {
       ], request)
 
       const { sessions, timelines, totals } = yield* reported(h, production!.id)
-      assert.deepStrictEqual(sessions.map((s) => [s.events, s.duration]), [[4, 3600]])
+      assert.deepStrictEqual(sessions.map((s) => [s.events, s.span]), [[4, 3600]])
       assert.deepStrictEqual(timelines.map((t) => t.map(([, url]) => url)), [[
         "https://example.com/",
         "https://example.com/pricing",
         "https://example.com/docs",
         "https://example.com/signup"
       ]])
-      assert.deepStrictEqual(totals, { sessions: 1, bounceRate: 0, visitDuration: 3600 })
+      assert.deepStrictEqual(totals, { sessions: 1, bounceRate: 0, visitDuration: null })
     }))
 
   it.effect("leaves no trace of the Session it absorbed among the Visitor's Earlier and Later Sessions", () =>
@@ -509,11 +515,11 @@ layer(Harness.layer())("A late Event that bridges two Sessions", (it) => {
       yield* h.ingest(production!.key, [stamped("11:00", visit("https://example.com/alone"))], request)
 
       const { sessions, totals } = yield* reported(h, production!.id)
-      assert.deepStrictEqual(sessions.map((s) => [s.entryPage, s.events, s.duration]), [
+      assert.deepStrictEqual(sessions.map((s) => [s.entryPage, s.events, s.span]), [
         ["/back", 1, 0],
         ["/alone", 1, 0],
         ["/", 2, 1200]
       ])
-      assert.deepStrictEqual(totals, { sessions: 3, bounceRate: 2 / 3, visitDuration: 400 })
+      assert.deepStrictEqual(totals, { sessions: 3, bounceRate: 2 / 3, visitDuration: null })
     }))
 })

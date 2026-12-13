@@ -17,6 +17,9 @@ export const formatDuration = (seconds: number) => {
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
 }
 
+/** A duration that may be unknown (no Engaged time was received): "–" then. */
+export const formatOptionalDuration = (seconds: number | null) => seconds === null ? "–" : formatDuration(seconds)
+
 /**
  * Where a Session came from: its Source (the referring domain, or Direct), then its UTM tags in
  * brackets, as in `Direct (fnf)`.

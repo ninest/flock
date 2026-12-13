@@ -30,6 +30,11 @@ export class Sessions extends Context.Service<Sessions, {
    * their Events (stored, or assigned earlier in the same batch) to `sessionId`.
    */
   readonly assign: (input: SessionInput) => Effect.Effect<SessionAssignment, SqlError>
+  /**
+   * Extends a Session's activity to `at`, for an Event that belongs to it whatever its time, such
+   * as a `$engagement` (ADR 0008). It never starts or joins Sessions.
+   */
+  readonly extend: (input: SessionInput & { readonly sessionId: string }) => Effect.Effect<void, SqlError>
   /** Deletes every Session in these Environments (with their Events, by Ingest). */
   readonly deleteAll: (environmentIds: ReadonlyArray<string>) => Effect.Effect<void, SqlError>
 }>()("flock/Sessions") {
@@ -71,12 +76,20 @@ export class Sessions extends Context.Service<Sessions, {
         return { sessionId: id, absorbed: [] }
       }, (effect) => sql.withTransaction(effect))
 
+      const extend = Effect.fn("Sessions.extend")(function*(input: SessionInput & { readonly sessionId: string }) {
+        const at = DateTime.toDateUtc(input.at)
+        yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.environmentId}:${input.visitorId}`}, 0))`
+        yield* sql`
+          UPDATE session SET started_at = least(started_at, ${at}), last_seen_at = greatest(last_seen_at, ${at})
+          WHERE id = ${input.sessionId}`
+      }, (effect) => sql.withTransaction(effect))
+
       const deleteAll = (environmentIds: ReadonlyArray<string>) =>
         environmentIds.length === 0
           ? Effect.void
           : sql`DELETE FROM session WHERE environment_id IN ${sql.in(environmentIds)}`.pipe(Effect.asVoid)
 
-      return Sessions.of({ assign, deleteAll })
+      return Sessions.of({ assign, extend, deleteAll })
     })
   )
 }

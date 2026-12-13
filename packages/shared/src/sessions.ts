@@ -16,11 +16,11 @@ export const SessionSummary = Schema.Struct({
   /** The first and last Event's timestamps. */
   startedAt: Schema.DateTimeUtcFromString,
   lastSeenAt: Schema.DateTimeUtcFromString,
-  /** Seconds from the first Event to the last. */
-  duration: Schema.Number,
-  /** How many Events the Session has. */
+  /** The Session's Engaged time in seconds; null when unknown (no `$engagement` was received for it). */
+  duration: Schema.NullOr(Schema.Number),
+  /** How many Events the Session has; `$engagement` belongs to its Pageview and doesn't count. */
   events: Schema.Number,
-  /** A Session with a single Event. */
+  /** A Session with a single Pageview and no Custom events. */
   bounce: Schema.Boolean,
   /** The cleaned path of the first Pageview; null without Pageviews. */
   entryPage: Schema.NullOr(Schema.String),
@@ -67,7 +67,12 @@ export const SessionEvent = Schema.Struct({
   timestamp: Schema.DateTimeUtcFromString,
   properties: Schema.Record(Schema.String, Schema.Unknown),
   /** The Event matches every Filter given (always true without Filters). */
-  matchesFilters: Schema.Boolean
+  matchesFilters: Schema.Boolean,
+  /**
+   * A Pageview's Engaged time in seconds, from the `$engagement` events that measure it (which the
+   * timeline doesn't list); null for other Events and for a Pageview without any.
+   */
+  engagedTime: Schema.NullOr(Schema.Number)
 })
 export type SessionEvent = typeof SessionEvent.Type
 
@@ -99,7 +104,7 @@ export const SessionDetail = Schema.Struct({
    */
   earlierSessionId: Schema.NullOr(Schema.String),
   laterSessionId: Schema.NullOr(Schema.String),
-  /** The Session timeline: the first `SESSION_EVENT_LIMIT` Events, oldest first. */
+  /** The Session timeline: the first `SESSION_EVENT_LIMIT` Events, oldest first, without `$engagement`. */
   timeline: Schema.Array(SessionEvent),
   /** More Events exist than the timeline holds. */
   truncated: Schema.Boolean

@@ -431,6 +431,13 @@ export const visit = (url: string, referrer?: string): IngestEvent => {
   return pageview(referrer === undefined ? { $url } : { $url, $referrer: referrer })
 }
 
+/** A `$engagement` with a fresh UUID: `seconds` of Engaged time on `pageview`, sent from its URL. */
+export const engagement = (pageview: IngestEvent, seconds: number): IngestEvent => ({
+  uuid: crypto.randomUUID(),
+  name: "$engagement",
+  properties: { $url: pageview.properties?.$url ?? null, $pageview_id: pageview.uuid, $engaged_ms: seconds * 1000 }
+})
+
 /** A Custom event with a fresh UUID. */
 export const customEvent = (name: string, properties: IngestEvent["properties"] = {}): IngestEvent => ({
   uuid: crypto.randomUUID(),

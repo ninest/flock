@@ -5,7 +5,7 @@ import type { Environment, EventPropertyFilters, ProjectId, SessionSummary } fro
 import { Link, useNavigate } from "@tanstack/react-router"
 import { DateTime } from "effect"
 import { request } from "./api.ts"
-import { capitalize, countryName, formatCount, formatDuration, formatFrom } from "./format.ts"
+import { capitalize, countryName, formatCount, formatDuration, formatFrom, formatOptionalDuration } from "./format.ts"
 import { isLive, needsNextPage } from "./live-sessions.ts"
 import { type ProjectSearch, sharedSearch } from "./project-search.ts"
 import { formatStart, fromOf, Timeline, useSession } from "./sessions.tsx"
@@ -100,7 +100,7 @@ const LiveSession = ({ projectId, environment, sessionId, search, timeZone }: {
             <Link to="/projects/$projectId/sessions/$sessionId" params={{ projectId, sessionId }} search={sharedSearch(search)}>
               Started {formatStart(session.startedAt, timeZone)}
             </Link>
-            <span className="dim">{formatDuration(session.duration)}, {formatCount(session.events)} {session.events === 1 ? "Event" : "Events"}</span>
+            <span className="dim">{formatOptionalDuration(session.duration)}, {formatCount(session.events)} {session.events === 1 ? "Event" : "Events"}</span>
           </div>
         }
       />

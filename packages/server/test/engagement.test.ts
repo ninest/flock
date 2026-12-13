@@ -3,7 +3,7 @@ import { assert, layer } from "@effect/vitest"
 import type { EventPropertyFilter, IngestEvent } from "@flock/shared"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { customEvent, Harness, visit } from "./harness.ts"
+import { customEvent, engagement, Harness, visit } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
 const day = (filters?: ReadonlyArray<EventPropertyFilter>) => ({
@@ -27,20 +27,22 @@ layer(Harness.layer({ geoIp }))("Engagement on pages", (it) => {
       const h = yield* Harness
       const { environments: [production] } = yield* h.createProject({})
       const send = (ip: string, ...events: ReadonlyArray<IngestEvent>) => h.ingest(production!.key, events, { ip })
-      // Session 1: / -> /pricing (60s later) -> /signup (120s later).
+      // Session 1: / (read 50s) -> /pricing (read 100s) -> /signup (read 40s).
+      const s1 = [visit("/"), visit("/pricing"), visit("/signup")] as const
       yield* at("2026-03-01T09:00:00Z")
-      yield* send("198.51.100.1", visit("/"))
+      yield* send("198.51.100.1", s1[0])
       yield* at("2026-03-01T09:01:00Z")
-      yield* send("198.51.100.1", visit("/pricing"))
+      yield* send("198.51.100.1", engagement(s1[0], 50), s1[1])
       yield* at("2026-03-01T09:03:00Z")
-      yield* send("198.51.100.1", visit("/signup"))
-      // Session 2: a Bounce on /.
+      yield* send("198.51.100.1", engagement(s1[1], 100), s1[2], engagement(s1[2], 40))
+      // Session 2: a Bounce on /, with no Engaged time.
       yield* at("2026-03-01T09:00:00Z")
       yield* send("198.51.100.2", visit("/"))
-      // Session 3: /pricing -> / (120s later).
-      yield* send("198.51.100.3", visit("/pricing"))
+      // Session 3: /pricing (read 80s) -> / (read 20s).
+      const s3 = [visit("/pricing"), visit("/")] as const
+      yield* send("198.51.100.3", s3[0])
       yield* at("2026-03-01T09:02:00Z")
-      yield* send("198.51.100.3", visit("/"))
+      yield* send("198.51.100.3", engagement(s3[0], 80), s3[1], engagement(s3[1], 20))
       // Session 4: a Bounce on /pricing.
       yield* at("2026-03-01T10:00:00Z")
       yield* send("198.51.100.4", visit("/pricing"))
@@ -51,12 +53,12 @@ layer(Harness.layer({ geoIp }))("Engagement on pages", (it) => {
       yield* send("198.51.100.5", customEvent("signup_clicked"))
 
       assert.deepStrictEqual((yield* h.top(production!.id, "pages", day())).rows, [
-        // Entered by Sessions 3, 4, 5 (one Bounce); left from 2 of 4 Pageviews; 120s in Sessions 1 and 3.
-        { value: "/pricing", visitors: 4, pageviews: 4, bounceRate: 1 / 3, exitRate: 0.5, timeOnPage: 120 },
-        // Entered by Sessions 1, 2 (one Bounce); left from 2 of 3; 60s in Session 1 only.
-        { value: "/", visitors: 3, pageviews: 3, bounceRate: 0.5, exitRate: 2 / 3, timeOnPage: 60 },
-        // Never an entry, always the last Pageview: nothing counts toward bounce rate or time on page.
-        { value: "/signup", visitors: 1, pageviews: 1, bounceRate: null, exitRate: 1, timeOnPage: null }
+        // Entered by Sessions 3, 4, 5 (one Bounce); left from 2 of 4 Pageviews; read 100s and 80s (Sessions 1 and 3).
+        { value: "/pricing", visitors: 4, pageviews: 4, bounceRate: 1 / 3, exitRate: 0.5, timeOnPage: 90 },
+        // Entered by Sessions 1, 2 (one Bounce); left from 2 of 3; read 50s and 20s (Sessions 1 and 3).
+        { value: "/", visitors: 3, pageviews: 3, bounceRate: 0.5, exitRate: 2 / 3, timeOnPage: 35 },
+        // Never an entry, always the last Pageview: no bounce rate, but read 40s.
+        { value: "/signup", visitors: 1, pageviews: 1, bounceRate: null, exitRate: 1, timeOnPage: 40 }
       ])
     }))
 
@@ -65,12 +67,13 @@ layer(Harness.layer({ geoIp }))("Engagement on pages", (it) => {
       const h = yield* Harness
       const { environments: [production] } = yield* h.createProject({})
       const send = (ip: string, ...events: ReadonlyArray<IngestEvent>) => h.ingest(production!.key, events, { ip })
-      // DE: / -> /pricing (30s later). US: a Bounce on /.
+      // DE: / (read 30s) -> /pricing. US: a Bounce on /.
+      const deHome = visit("/")
       yield* at("2026-03-01T09:00:00Z")
-      yield* send(DE, visit("/"))
+      yield* send(DE, deHome)
       yield* send(US, visit("/"))
       yield* at("2026-03-01T09:00:30Z")
-      yield* send(DE, visit("/pricing"))
+      yield* send(DE, engagement(deHome, 30), visit("/pricing"))
       // The next day, outside the range: another Bounce on / from DE.
       yield* at("2026-03-02T09:00:00Z")
       yield* send(DE, visit("/"))
@@ -90,13 +93,14 @@ layer(Harness.layer({ geoIp }))("Engagement on pages", (it) => {
       const h = yield* Harness
       const { environments: [production] } = yield* h.createProject({})
       const send = (ip: string, ...events: ReadonlyArray<IngestEvent>) => h.ingest(production!.key, events, { ip })
-      // Session 1: / -> /pricing (60s later) -> /signup (120s later).
+      // Session 1: / -> /pricing (read 120s) -> /signup.
+      const pricingView = visit("/pricing")
       yield* at("2026-03-01T09:00:00Z")
       yield* send("198.51.100.1", visit("/"))
       yield* at("2026-03-01T09:01:00Z")
-      yield* send("198.51.100.1", visit("/pricing"))
+      yield* send("198.51.100.1", pricingView)
       yield* at("2026-03-01T09:03:00Z")
-      yield* send("198.51.100.1", visit("/signup"))
+      yield* send("198.51.100.1", engagement(pricingView, 120), visit("/signup"))
       // Session 2: enters on /pricing, then a Custom event: not a Bounce, and left from /pricing.
       yield* at("2026-03-01T10:00:00Z")
       yield* send("198.51.100.2", visit("/pricing"))
@@ -176,16 +180,16 @@ layer(Harness.layer({ geoIp }))("Engagement on sources and devices", (it) => {
       ])
     }))
 
-  it.effect("a device's bounce rate is over the Sessions with any Event on it, Custom events included", () =>
+  it.effect("a device's bounce rate is over the Sessions with any Event on it, Custom events alone included", () =>
     Effect.gen(function*() {
       const h = yield* Harness
       const { environments: [production] } = yield* h.createProject({})
       const send = (ip: string, userAgent: string, ...events: ReadonlyArray<IngestEvent>) =>
         h.ingest(production!.key, events, { ip, userAgent })
       yield* at("2026-03-01T09:00:00Z")
-      // Phones: a Session of one Custom event (a Bounce), and one with a Pageview and a Custom event.
+      // Phones: a Session of one Custom event (no Pageview, so not a Bounce), and a Bounce on /.
       yield* send("198.51.100.1", SAFARI_IPHONE, customEvent("app_opened"))
-      yield* send("198.51.100.2", SAFARI_IPHONE, visit("/"), customEvent("signup_clicked"))
+      yield* send("198.51.100.2", SAFARI_IPHONE, visit("/"))
       // Desktop: a Session of two Custom events and no Pageview, so no Bounce.
       yield* send("198.51.100.3", CHROME_WINDOWS, customEvent("app_opened"), customEvent("signup_clicked"))
 

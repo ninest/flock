@@ -1,8 +1,9 @@
 // Visitors, Sessions and the overview report, observed through the reports API.
 import { assert, layer } from "@effect/vitest"
-import { Effect } from "effect"
+import type { IngestEvent } from "@flock/shared"
+import { DateTime, Effect } from "effect"
 import { TestClock } from "effect/testing"
-import { customEvent, Harness, pageview } from "./harness.ts"
+import { customEvent, engagement, Harness, pageview } from "./harness.ts"
 
 const at = (iso: string) => TestClock.setTime(Date.parse(iso))
 const custom = (from: string, to: string) => ({ period: "custom" as const, from, to })
@@ -77,7 +78,11 @@ layer(Harness.layer())("Sessions", (it) => {
 
       const overview = yield* h.overview(production!.id, custom("2026-03-01", "2026-03-01"))
       assert.strictEqual(overview.totals.sessions, 1)
-      assert.strictEqual(overview.totals.visitDuration, 80 * 60)
+      const { sessions: [session] } = yield* h.sessions(production!.id, custom("2026-03-01", "2026-03-01"))
+      assert.deepStrictEqual([DateTime.formatIso(session!.startedAt), DateTime.formatIso(session!.lastSeenAt)], [
+        "2026-03-01T09:00:00.000Z",
+        "2026-03-01T10:20:00.000Z"
+      ])
     }))
 
   it.effect("each Visitor has their own Sessions", () =>
@@ -98,22 +103,28 @@ layer(Harness.layer())("Sessions", (it) => {
     Effect.gen(function*() {
       const h = yield* Harness
       const { environments: [production] } = yield* h.createProject({})
-      // Visitor 1: two Pageviews ten minutes apart (not a bounce, 600 s).
+      const send = (ip: string, ...events: ReadonlyArray<IngestEvent>) => h.ingest(production!.key, events, { ip })
+      // Visitor 1: two Pageviews ten minutes apart, read 400 s and 200 s (not a Bounce, 600 s).
+      const first = pageview()
+      const second = pageview()
       yield* at("2026-03-01T09:00:00Z")
-      yield* h.ingest(production!.key, [pageview()], { ip: "198.51.100.1" })
+      yield* send("198.51.100.1", first)
       yield* at("2026-03-01T09:10:00Z")
-      yield* h.ingest(production!.key, [pageview()], { ip: "198.51.100.1" })
-      // Visitor 2: one Pageview (a bounce, 0 s).
-      yield* h.ingest(production!.key, [pageview()], { ip: "198.51.100.2" })
-      // Visitor 3: a Pageview then a Custom event five minutes later (not a bounce, 300 s).
-      yield* h.ingest(production!.key, [pageview()], { ip: "198.51.100.3" })
+      yield* send("198.51.100.1", engagement(first, 400), second)
+      yield* send("198.51.100.1", engagement(second, 200))
+      // Visitor 2: one Pageview read 30 s (a Bounce, 30 s).
+      const bounced = pageview()
+      yield* send("198.51.100.2", bounced, engagement(bounced, 30))
+      // Visitor 3: a Pageview read 300 s, then a Custom event (not a Bounce, 300 s).
+      const read = pageview()
+      yield* send("198.51.100.3", read)
       yield* at("2026-03-01T09:15:00Z")
-      yield* h.ingest(production!.key, [customEvent("login_clicked")], { ip: "198.51.100.3" })
-      // Visitor 4: one Pageview (a bounce, 0 s).
-      yield* h.ingest(production!.key, [pageview()], { ip: "198.51.100.4" })
+      yield* send("198.51.100.3", engagement(read, 300), customEvent("login_clicked"))
+      // Visitor 4: one Pageview without Engaged time (a Bounce, left out of visit duration).
+      yield* send("198.51.100.4", pageview())
 
       const { totals } = yield* h.overview(production!.id, custom("2026-03-01", "2026-03-01"))
-      assert.deepStrictEqual(totals, { visitors: 4, pageviews: 5, sessions: 4, bounceRate: 0.5, visitDuration: 225 })
+      assert.deepStrictEqual(totals, { visitors: 4, pageviews: 5, sessions: 4, bounceRate: 0.5, visitDuration: 310 })
     }))
 
   it.effect("an Environment with no Sessions has no bounce rate or visit duration", () =>
@@ -274,7 +285,7 @@ layer(Harness.layer())("Overview previous period", (it) => {
       const today = yield* h.overview(production!.id, { period: "today" })
       const { previous } = today
       assert.deepStrictEqual([previous.from, previous.to, previous.until], ["2026-01-10", "2026-01-10", "2026-01-10T09:15:00"])
-      assert.deepStrictEqual(previous.totals, { visitors: 1, pageviews: 2, sessions: 1, bounceRate: 0, visitDuration: 0 })
+      assert.deepStrictEqual(previous.totals, { visitors: 1, pageviews: 2, sessions: 1, bounceRate: 0, visitDuration: null })
       assert.strictEqual(previous.series.length, today.series.length)
       assert.strictEqual(previous.series[0]!.bucket, "2026-01-10T00:00")
       assert.deepStrictEqual(previous.series.filter((b) => b.pageviews > 0).map((b) => [b.bucket, b.pageviews]), [["2026-01-10T08:00", 2]])

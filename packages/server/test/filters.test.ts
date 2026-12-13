@@ -28,7 +28,7 @@ layer(Harness.layer({ geoIp }))("Overview with filters", (it) => {
       yield* h.ingest(production!.key, [pageview({ $url: url("/") })], { ip: US })
 
       const overview = yield* h.overview(production!.id, day([is("$country", "DE")]))
-      assert.deepStrictEqual(overview.totals, { visitors: 1, pageviews: 2, sessions: 1, bounceRate: 0, visitDuration: 0 })
+      assert.deepStrictEqual(overview.totals, { visitors: 1, pageviews: 2, sessions: 1, bounceRate: 0, visitDuration: null })
       const unfiltered = yield* h.overview(production!.id, day([]))
       assert.strictEqual(unfiltered.totals.pageviews, 3)
     }))
@@ -209,14 +209,15 @@ layer(Harness.layer({ geoIp }))("Pages, sources and audience with filters", (it)
       const pro = day([is("plan", "pro")])
       assert.strictEqual((yield* h.overview(production!.id, pro)).totals.visitors, 2)
       const rows = (report: "countries" | "browsers" | "oses" | "devices") => h.top(production!.id, report, pro).pipe(Effect.map((top) => top.rows))
-      // The US Session is its one Custom event, a Bounce; the DE one has a Pageview too.
+      // Neither Session is a Bounce: the US one is a Custom event alone (no Pageview), the DE one has a
+      // Custom event after its Pageview.
       assert.deepStrictEqual(yield* rows("countries"), [
         { value: "DE", visitors: 1, bounceRate: 0 },
-        { value: "US", visitors: 1, bounceRate: 1 }
+        { value: "US", visitors: 1, bounceRate: 0 }
       ])
-      assert.deepStrictEqual(yield* rows("browsers"), [{ value: "Firefox", visitors: 2, bounceRate: 0.5 }])
-      assert.deepStrictEqual(yield* rows("oses"), [{ value: "Linux", visitors: 2, bounceRate: 0.5 }])
-      assert.deepStrictEqual(yield* rows("devices"), [{ value: "desktop", visitors: 2, bounceRate: 0.5 }])
+      assert.deepStrictEqual(yield* rows("browsers"), [{ value: "Firefox", visitors: 2, bounceRate: 0 }])
+      assert.deepStrictEqual(yield* rows("oses"), [{ value: "Linux", visitors: 2, bounceRate: 0 }])
+      assert.deepStrictEqual(yield* rows("devices"), [{ value: "desktop", visitors: 2, bounceRate: 0 }])
     }))
 
   it.effect("the live counter counts only Visitors with a matching Event", () =>

@@ -144,6 +144,15 @@ export class Queries extends Context.Service<Queries, {
       })
 
     /**
+     * Over one Session's Events: `pageviews`, `custom` (Custom events, every name not starting with `$`)
+     * and `engaged`, its Engaged time in seconds: the sum of its `$engagement` events, null without any.
+     */
+    const sessionCounts = sql`
+      count(*) FILTER (WHERE name = '$pageview')::int AS pageviews,
+      count(*) FILTER (WHERE name NOT LIKE '$%')::int AS custom,
+      (sum((properties ->> '$engaged_ms')::bigint) FILTER (WHERE name = '$engagement') / 1000.0)::float8 AS engaged`
+
+    /**
      * CTE `scoped`: the Environment's Events in the range that match the filters (only Custom
      * events with `customOnly`), with `bucket`, their local bucket start.
      */
@@ -164,20 +173,19 @@ export class Queries extends Context.Service<Queries, {
       sql`environment_id = ${environmentId} AND session_id IN (SELECT session_id FROM scoped)`
 
     /**
-     * CTE `sessions` over `scoped`: per Session in range, `bucket` where it starts and `duration`
-     * in seconds over its Events in `scoped`, and `bounce`, a Session with a single Event (of all its Events).
+     * CTE `sessions` over `scoped`: per Session in range, `bucket` where it starts, and from all its Events
+     * in the Environment, `duration`, its Engaged time in seconds (null without any), and `bounce`, a
+     * Session with a single Pageview and no Custom events.
      */
     const scopedSessions = (environmentId: EnvironmentId) => sql`
       sessions AS (
-        SELECT s.session_id, s.bucket, s.duration,
-               (SELECT count(*) FROM (
-                  SELECT 1 FROM event WHERE environment_id = ${environmentId} AND session_id = s.session_id LIMIT 2
-                ) two) = 1 AS bounce
+        SELECT s.session_id, s.bucket, t.engaged AS duration, t.pageviews = 1 AND t.custom = 0 AS bounce
         FROM (
-          SELECT session_id, min(bucket) AS bucket, extract(epoch FROM max(ts) - min(ts)) AS duration
-          FROM scoped WHERE session_id IS NOT NULL
-          GROUP BY session_id
+          SELECT session_id, min(bucket) AS bucket FROM scoped WHERE session_id IS NOT NULL GROUP BY session_id
         ) s
+        CROSS JOIN LATERAL (
+          SELECT ${sessionCounts} FROM event WHERE environment_id = ${environmentId} AND session_id = s.session_id
+        ) t
       )`
 
     /** CTE `buckets`: every local bucket start in the range. */
@@ -263,6 +271,12 @@ export class Queries extends Context.Service<Queries, {
       FROM event WHERE ${ofScopedSessions(environmentId)} AND name = '$pageview'
       ORDER BY session_id, ${which === "first" ? sql`ts ASC, received_at ASC` : sql`ts DESC, received_at DESC`}`
 
+    /** Per Pageview of the Sessions in scope with any `$engagement`: `pageview_id` (its UUID as text) and `engaged`, its Engaged time in seconds. */
+    const engagedPageviews = (environmentId: EnvironmentId) => sql`
+      SELECT properties ->> '$pageview_id' AS pageview_id, (sum((properties ->> '$engaged_ms')::bigint) / 1000.0)::float8 AS engaged
+      FROM event WHERE ${ofScopedSessions(environmentId)} AND name = '$engagement'
+      GROUP BY 1`
+
     const visitors = sql`count(DISTINCT visitor_id)::int AS visitors`
     /** Over rows joined to `sessions` (as `se`): the share of them that are a Bounce. */
     const bounceRate = sql`avg(se.bounce::int)::float8`
@@ -275,24 +289,25 @@ export class Queries extends Context.Service<Queries, {
       const { environmentId } = scope
       switch (kind) {
         case "pages":
-          // The Pageviews in scope (`counted`), each with the next Pageview's time in its Session,
-          // of all the Session's Pageviews (Session-ordered, on the Environment, Session and timestamp
-          // index); bounce rate by the path Sessions entered on.
+          // The Pageviews in scope (`counted`), each marked `last` when no Pageview follows it in its Session
+          // (of all the Session's Pageviews, on the Environment, Session and timestamp index) and with its
+          // Engaged time; bounce rate by the path Sessions entered on.
           return sql`
             SELECT p.value, count(DISTINCT p.visitor_id)::int AS visitors, count(*)::int AS pageviews,
                    e.bounce_rate,
                    (count(*) FILTER (WHERE p.last))::float8 / count(*) AS exit_rate,
-                   avg(extract(epoch FROM p.next_ts - p.ts))::float8 AS time_on_page
+                   avg(p.engaged)::float8 AS time_on_page
             FROM (
-              SELECT ${pathOf(sql)} AS value, visitor_id, ts, next_ts, next_ts IS NULL AS last
+              SELECT w.value, w.visitor_id, g.engaged, w.last
               FROM (
-                SELECT properties, visitor_id, ts, ${inScope(scope)} AS counted,
-                       lead(ts) OVER (PARTITION BY session_id ORDER BY ts, received_at) AS next_ts
+                SELECT ${pathOf(sql)} AS value, uuid, visitor_id, ${inScope(scope)} AS counted,
+                       lead(ts) OVER (PARTITION BY session_id ORDER BY ts, received_at) IS NULL AS last
                 FROM event WHERE ${ofScopedSessions(environmentId)} AND name = '$pageview'
               ) w
-              WHERE counted
+              LEFT JOIN (${engagedPageviews(environmentId)}) g ON g.pageview_id = w.uuid::text
+              WHERE w.counted
               UNION ALL
-              SELECT ${pathOf(sql)}, visitor_id, ts, NULL, FALSE
+              SELECT ${pathOf(sql)}, visitor_id, NULL, FALSE
               FROM scoped WHERE name = '$pageview' AND session_id IS NULL
             ) p
             LEFT JOIN (
@@ -585,8 +600,8 @@ export class Queries extends Context.Service<Queries, {
      * (entry page, referrer, UTM tags) and the latest Pageview (last page) as the `fe`, `fp` and `lp` laterals.
      */
     const sessionSummary = (environmentId: EnvironmentId, from: Fragment) => sql`
-      s.session_id AS id, s.started_at, s.last_seen_at, s.events,
-      round(extract(epoch FROM s.last_seen_at - s.started_at))::int AS duration,
+      s.session_id AS id, s.started_at, s.last_seen_at, s.pageviews + s.other AS events, s.pageviews, s.custom,
+      round(s.engaged)::int AS duration,
       fe.properties ->> '$country' AS country, fe.properties ->> '$device' AS device,
       fe.properties ->> '$browser' AS browser, fe.properties ->> '$os' AS os,
       fe.visitor_id,
@@ -614,10 +629,14 @@ export class Queries extends Context.Service<Queries, {
         ORDER BY ts DESC, received_at DESC LIMIT 1
       ) lp ON TRUE`
 
-    /** CTE `s`: the given Sessions' first and last Event and Event count, over all their Events. */
+    /**
+     * CTE `s`: the given Sessions' first and last Event, `sessionCounts`, and `other`, their Events besides
+     * Pageviews and `$engagement` (which belongs to its Pageview), over all their Events.
+     */
     const sessionBounds = (environmentId: EnvironmentId, ids: Fragment) => sql`
       s AS (
-        SELECT session_id, min(ts) AS started_at, max(ts) AS last_seen_at, count(*)::int AS events
+        SELECT session_id, min(ts) AS started_at, max(ts) AS last_seen_at, ${sessionCounts},
+               count(*) FILTER (WHERE name NOT IN ('$pageview', '$engagement'))::int AS other
         FROM event
         WHERE environment_id = ${environmentId} AND session_id IN (${ids})
         GROUP BY session_id
@@ -696,10 +715,21 @@ export class Queries extends Context.Service<Queries, {
           readonly ts: Date
           readonly properties: Record<string, unknown>
           readonly matchesFilters: boolean
+          readonly engaged: number | null
         }>`
-          SELECT uuid, name, ts, properties, ${matchesFilters(sql, filters)} AS matches_filters FROM event
-          WHERE environment_id = ${environment.id} AND session_id = ${sessionId}
-          ORDER BY ts, received_at
+          SELECT e.uuid, e.name, e.ts, e.properties, e.matches_filters, g.engaged
+          FROM (
+            SELECT uuid, name, ts, received_at, properties, ${matchesFilters(sql, filters)} AS matches_filters FROM event
+            WHERE environment_id = ${environment.id} AND session_id = ${sessionId} AND name <> '$engagement'
+          ) e
+          LEFT JOIN (
+            SELECT properties ->> '$pageview_id' AS pageview_id,
+                   (sum((properties ->> '$engaged_ms')::bigint) / 1000.0)::float8 AS engaged
+            FROM event
+            WHERE environment_id = ${environment.id} AND session_id = ${sessionId} AND name = '$engagement'
+            GROUP BY 1
+          ) g ON e.name = '$pageview' AND g.pageview_id = e.uuid::text
+          ORDER BY e.ts, e.received_at
           LIMIT ${SESSION_EVENT_LIMIT}`
         return {
           ...toSummary(row, now),
@@ -718,13 +748,17 @@ export class Queries extends Context.Service<Queries, {
             name: e.name,
             timestamp: DateTime.fromDateUnsafe(e.ts),
             properties: e.properties,
-            matchesFilters: e.matchesFilters
+            matchesFilters: e.matchesFilters,
+            engagedTime: e.engaged === null ? null : Math.round(e.engaged)
           })),
           truncated: row.events > events.length
         }
       }))
 
     // Visitors (persistent Tracking mode).
+
+    /** `events`: the Event count, without `$engagement`, which belongs to its Pageview (ADR 0008). */
+    const countedEvents = sql`count(*) FILTER (WHERE name <> '$engagement')::int AS events`
 
     /** The persistent-mode access check, then VisitorNotFound unless the Visitor has an Event in the Environment. */
     const checkVisitor = (request: VisitorRequest<unknown>) =>
@@ -733,7 +767,7 @@ export class Queries extends Context.Service<Queries, {
         const { visitorId } = request
         const [row] = yield* sql<{ readonly firstSeenAt: Date; readonly lastSeenAt: Date; readonly sessions: number; readonly events: number }>`
           SELECT min(ts) AS first_seen_at, max(ts) AS last_seen_at,
-                 count(DISTINCT session_id)::int AS sessions, count(*)::int AS events
+                 count(DISTINCT session_id)::int AS sessions, ${countedEvents}
           FROM event
           WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId}
           HAVING count(*) > 0`
@@ -766,7 +800,7 @@ export class Queries extends Context.Service<Queries, {
           ),
           totals AS (
             SELECT visitor_id, min(ts) AS first_seen_at, max(ts) AS last_seen_at,
-                   count(DISTINCT session_id)::int AS sessions, count(*)::int AS events
+                   count(DISTINCT session_id)::int AS sessions, ${countedEvents}
             FROM event
             WHERE environment_id = ${environmentId} AND visitor_id IN (SELECT visitor_id FROM listed)
             GROUP BY visitor_id
@@ -836,14 +870,14 @@ export class Queries extends Context.Service<Queries, {
           LEFT JOIN (
             SELECT (ts AT TIME ZONE ${timeZone})::date AS day, count(*) AS events
             FROM event
-            WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId}
+            WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId} AND name <> '$engagement'
               AND ts >= (${firstDay}::date::timestamp AT TIME ZONE ${timeZone})
             GROUP BY 1
           ) c ON c.day = d.day::date
           ORDER BY d.day`
         const eventNames = yield* sql<{ readonly name: string; readonly count: number }>`
           SELECT name, count(*)::int AS count FROM event
-          WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId}
+          WHERE environment_id = ${environment.id} AND visitor_id = ${visitorId} AND name <> '$engagement'
           GROUP BY name
           ORDER BY count DESC, name`
         return {
@@ -947,7 +981,9 @@ interface SessionRow {
   readonly startedAt: Date
   readonly lastSeenAt: Date
   readonly events: number
-  readonly duration: number
+  readonly pageviews: number
+  readonly custom: number
+  readonly duration: number | null
   readonly country: string | null
   readonly device: string | null
   readonly browser: string | null
@@ -991,7 +1027,7 @@ const toSummary = (row: SessionRow, now: DateTime.Utc): SessionSummary => ({
   lastSeenAt: DateTime.fromDateUnsafe(row.lastSeenAt),
   duration: row.duration,
   events: row.events,
-  bounce: row.events === 1,
+  bounce: row.pageviews === 1 && row.custom === 0,
   entryPage: row.entryPage,
   lastPage: row.lastPage,
   referringDomain: row.referringDomain,

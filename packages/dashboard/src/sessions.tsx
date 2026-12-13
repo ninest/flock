@@ -6,7 +6,7 @@ import { Link } from "@tanstack/react-router"
 import { DateTime } from "effect"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { request } from "./api.ts"
-import { capitalize, countryName, formatClock, formatCount, formatDuration, formatFrom } from "./format.ts"
+import { capitalize, countryName, formatClock, formatCount, formatDuration, formatFrom, formatOptionalDuration } from "./format.ts"
 import { isComplete, type ProjectSearch, sharedSearch } from "./project-search.ts"
 import { type Column, Notice, pending, Rows, StatusDot, useNow, wide } from "./ui.tsx"
 import { usePoll } from "./use-poll.ts"
@@ -106,7 +106,7 @@ export const RecentSessions = ({ projectId, environment, query, search, timeZone
               <span>{formatStart(s.startedAt, timeZone, now)}</span>
               <span>{fromOf(s)}</span>
               <span {...wide}>{formatCount(s.events)}</span>
-              <span {...wide}>{formatDuration(s.duration)}</span>
+              <span {...wide}>{formatOptionalDuration(s.duration)}</span>
             </Link>
           ))
         )}
@@ -148,16 +148,13 @@ const pathOf = (url: unknown) => {
 
 const valueText = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value))
 
-/** What follows an Event's name: how long a Pageview lasted until the next one, or a Custom event's values. */
-const afterText = (timeline: ReadonlyArray<SessionEvent>, i: number) => {
-  const event = timeline[i]!
+/** What follows an Event's name: a Pageview's Engaged time, or a Custom event's values. */
+const afterText = (event: SessionEvent) => {
   if (!isPageview(event)) {
     const values = Object.entries(event.properties).filter(([key]) => !key.startsWith("$")).map(([, v]) => valueText(v))
     return values.slice(0, 3).join(", ")
   }
-  const next = timeline.slice(i + 1).find(isPageview) ?? timeline.at(-1)!
-  const seconds = (millis(next.timestamp) - millis(event.timestamp)) / 1000
-  return seconds >= 1 ? `stayed ${formatDuration(seconds)}` : ""
+  return event.engagedTime !== null && event.engagedTime >= 1 ? `read ${formatDuration(event.engagedTime)}` : ""
 }
 
 /** A Session's Events, oldest first. Each row opens to show its Event properties. */
@@ -173,13 +170,13 @@ export const Timeline = ({ session, timeZone, highlight, heading }: {
     <div className="timeline">
       {heading}
       <ol data-testid="session-timeline">
-        {session.timeline.map((event, i) => (
+        {session.timeline.map((event) => (
           <li key={event.id} data-match={highlight && event.matchesFilters}>
             <details>
               <summary>
                 <time title={formatStart(event.timestamp, timeZone)}>{formatClock((millis(event.timestamp) - start) / 1000)}</time>
                 <span className="name" data-custom={!isPageview(event)}>{isPageview(event) ? pathOf(event.properties.$url) : event.name}</span>
-                <span className="after">{afterText(session.timeline, i)}</span>
+                <span className="after">{afterText(event)}</span>
               </summary>
               <dl className="properties">
                 {Object.entries(event.properties).map(([key, value]) => (
@@ -267,7 +264,7 @@ export const SessionPage = ({ projectId, environment, sessionId, search, timeZon
   const utm = [session.utmSource, session.utmMedium, session.utmCampaign].filter((v) => v !== null)
   const device = [session.device && capitalize(session.device), session.browser].filter((v) => v !== null)
   const facts: Array<[string, React.ReactNode]> = [
-    ["Duration", formatDuration(session.duration)],
+    ["Duration", formatOptionalDuration(session.duration)],
     ["Events", formatCount(session.events)],
     ["From", session.referrer === null ? "Direct" : <a href={session.referrer} target="_blank" rel="noreferrer noopener" title={session.referrer}>{sourceOf(session)}</a>],
     ["Entered on", session.entryPage ?? "No Pageview"],

@@ -10,7 +10,7 @@ import { Array as Arr, Context, DateTime, Effect, Layer, Result } from "effect"
 import type { SqlError } from "effect/sql/SqlError"
 import { Enrichment, type RequestContext } from "./enrichment.ts"
 import { EventPartitions } from "./event-partitions.ts"
-import { ANON_DISTINCT_ID, displayNameOf, eventTime, IDENTIFY, isBot, originAllowed, rawUuid, validateEvent } from "./ingest-rules.ts"
+import { ANON_DISTINCT_ID, displayNameOf, ENGAGEMENT, eventTime, IDENTIFY, isBot, originAllowed, PAGEVIEW, PAGEVIEW_ID, rawUuid, validateEvent } from "./ingest-rules.ts"
 import { Sessions } from "./sessions.ts"
 import { type VisitorId, Visitors } from "./visitors.ts"
 
@@ -91,7 +91,7 @@ export class Ingest extends Context.Service<Ingest, {
               ? visitors.persistent({ projectId, distinctId: event.distinct_id })
               : Effect.succeed(cookielessVisitorId)
           const byUuid = new Map(input.events.map((e) => [e.event.uuid.toLowerCase(), e] as const))
-          const uuids = Arr.map(Arr.fromIterable(byUuid.keys()), (uuid) => ({ environmentId, uuid }))
+          const uuids = Arr.map(Arr.fromIterable(byUuid), ([uuid, { ts }]) => ({ environmentId, uuid, ts: DateTime.toDateUtc(ts) }))
           if (!Arr.isArrayNonEmpty(uuids)) return 0
           for (const { ts } of byUuid.values()) yield* partitions.ensureDay(ts)
           yield* sql.withTransaction(Effect.gen(function*() {
@@ -109,16 +109,60 @@ export class Ingest extends Context.Service<Ingest, {
             // A late Event can join Sessions into one (see Sessions.assign): their stored Events
             // move to it here, and `joinedInto` does the same for this batch's rows below.
             const joinedInto = new Map<string, string>()
-            const assigned = yield* Effect.forEach(events, ({ event, ts, uuid }) => Effect.gen(function*() {
-              const visitorId = yield* visitorOf(event)
-              const { absorbed, sessionId } = yield* sessions.assign({ environmentId, visitorId, at: ts })
-              if (absorbed.length > 0) {
-                for (const id of absorbed) joinedInto.set(id, sessionId)
-                yield* sql`
-                  UPDATE event SET session_id = ${sessionId}
-                  WHERE environment_id = ${environmentId} AND session_id IN ${sql.in(absorbed)}`
+            const assigned: Array<{
+              readonly environmentId: string
+              readonly uuid: string
+              readonly name: string
+              readonly ts: Date
+              readonly receivedAt: Date
+              readonly visitorId: VisitorId
+              readonly sessionId: string
+              readonly properties: ReturnType<typeof sql.json>
+            }> = []
+            /**
+             * The Visitor and Session of the Pageview with this UUID, assigned earlier in the batch or stored
+             * (found through the day `event_uuid` records); undefined if Flock never received it.
+             */
+            const pageviewOf = (uuid: string) =>
+              Effect.gen(function*() {
+                const inBatch = assigned.find((row) => row.uuid === uuid && row.name === PAGEVIEW)
+                if (inBatch) return { visitorId: inBatch.visitorId, sessionId: survivingSession(inBatch.sessionId) }
+                const [known] = yield* sql<{ ts: Date | null }>`
+                  SELECT ts FROM event_uuid WHERE environment_id = ${environmentId} AND uuid = ${uuid}`
+                if (!known?.ts) return undefined
+                const [stored] = yield* sql<{ visitorId: VisitorId | null; sessionId: string | null }>`
+                  SELECT visitor_id, session_id FROM event
+                  WHERE environment_id = ${environmentId} AND ts = ${known.ts} AND uuid = ${uuid} AND name = ${PAGEVIEW}`
+                return stored?.visitorId && stored.sessionId ? { visitorId: stored.visitorId, sessionId: stored.sessionId } : undefined
+              })
+            /** The Session that `sessionId` is part of by the end of the batch, following every join after it was assigned. */
+            const survivingSession = (sessionId: string): string => {
+              const joined = joinedInto.get(sessionId)
+              return joined === undefined ? sessionId : survivingSession(joined)
+            }
+            for (const { event, ts, uuid } of events) {
+              let visitorId: VisitorId
+              let sessionId: string
+              if (event.name === ENGAGEMENT) {
+                // A `$engagement` belongs to its Pageview's Visitor and Session, extending it, and never
+                // starts a Session: without a known Pageview it is dropped (ADR 0008).
+                const pageview = yield* pageviewOf((event.properties![PAGEVIEW_ID] as string).toLowerCase())
+                if (pageview === undefined) continue
+                ;({ sessionId, visitorId } = pageview)
+                yield* sessions.extend({ environmentId, visitorId, sessionId, at: ts })
+              } else {
+                visitorId = yield* visitorOf(event)
+                const assignment = yield* sessions.assign({ environmentId, visitorId, at: ts })
+                sessionId = assignment.sessionId
+                const { absorbed } = assignment
+                if (absorbed.length > 0) {
+                  for (const id of absorbed) joinedInto.set(id, sessionId)
+                  yield* sql`
+                    UPDATE event SET session_id = ${sessionId}
+                    WHERE environment_id = ${environmentId} AND session_id IN ${sql.in(absorbed)}`
+                }
               }
-              return {
+              assigned.push({
                 environmentId,
                 uuid,
                 name: event.name,
@@ -127,12 +171,7 @@ export class Ingest extends Context.Service<Ingest, {
                 visitorId,
                 sessionId,
                 properties: sql.json(enrichment.enrich(event.properties ?? {}, audience))
-              }
-            }))
-            /** The Session that `sessionId` is part of by the end of the batch, following every join after it was assigned. */
-            const survivingSession = (sessionId: string): string => {
-              const joined = joinedInto.get(sessionId)
-              return joined === undefined ? sessionId : survivingSession(joined)
+              })
             }
             const rows = assigned.map((row) => ({ ...row, sessionId: survivingSession(row.sessionId) }))
             if (Arr.isArrayNonEmpty(rows)) yield* sql`INSERT INTO event ${sql.insert(rows)}`

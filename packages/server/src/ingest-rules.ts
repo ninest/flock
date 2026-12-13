@@ -105,7 +105,23 @@ export const isBot = (userAgent: string | undefined) => userAgent !== undefined 
 // --- Events ------------------------------------------------------------------
 
 /** Built-in events a client may send. Every other name starting with `$` is reserved. */
-export const BUILT_IN_EVENTS: ReadonlySet<string> = new Set(["$pageview", "$identify"])
+export const BUILT_IN_EVENTS: ReadonlySet<string> = new Set(["$pageview", "$identify", "$engagement"])
+
+export const PAGEVIEW = "$pageview"
+
+/**
+ * Engaged time (ADR 0008): the browser script sends this Built-in event when a page is hidden or
+ * left, with `$pageview_id`, the UUID of the Pageview it measures, and `$engaged_ms`, the whole
+ * milliseconds that Pageview was visible since the script's last `$engagement` for it.
+ */
+export const ENGAGEMENT = "$engagement"
+export const PAGEVIEW_ID = "$pageview_id"
+export const ENGAGED_MS = "$engaged_ms"
+
+/** One `$engagement` carries at most a day of Engaged time. */
+export const MAX_ENGAGED_MS = 24 * 60 * 60 * 1000
+
+const isUuid = Schema.is(IngestEvent.fields.uuid)
 
 /**
  * Identify (persistent Tracking mode): the browser script's `identify(id, { name })` sends this
@@ -142,7 +158,7 @@ const decodeEvent = Schema.decodeUnknownResult(IngestEvent)
 const describeShapeError = (raw: unknown) => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "An Event must be a JSON object"
   const e = raw as Record<string, unknown>
-  if (typeof e.uuid !== "string" || !Schema.is(IngestEvent.fields.uuid)(e.uuid)) return "`uuid` must be a UUID"
+  if (typeof e.uuid !== "string" || !isUuid(e.uuid)) return "`uuid` must be a UUID"
   if (typeof e.name !== "string") return "`name` must be a string"
   if ("timestamp" in e && e.timestamp !== undefined && typeof e.timestamp !== "string") return "`timestamp` must be an ISO 8601 string"
   if ("distinct_id" in e && e.distinct_id !== undefined && typeof e.distinct_id !== "string") return "`distinct_id` must be a string"
@@ -169,7 +185,18 @@ export const validateEvent = (raw: unknown): Result.Result<IngestEvent, string> 
   if (event.name === IDENTIFY && (event.distinct_id === undefined || typeof event.properties?.[ANON_DISTINCT_ID] !== "string")) {
     return Result.fail(`${IDENTIFY} needs \`distinct_id\` and a string \`${ANON_DISTINCT_ID}\` property`)
   }
-  const isClientProperty = (name: string) => CLIENT_FLOCK_PROPERTIES.has(name) || (event.name === IDENTIFY && (name === ANON_DISTINCT_ID || name === DISPLAY_NAME))
+  if (event.name === ENGAGEMENT) {
+    const pageviewId = event.properties?.[PAGEVIEW_ID]
+    const engagedMs = event.properties?.[ENGAGED_MS]
+    if (typeof pageviewId !== "string" || !isUuid(pageviewId)) return Result.fail(`${ENGAGEMENT} needs a \`${PAGEVIEW_ID}\` property: its Pageview's UUID`)
+    if (typeof engagedMs !== "number" || !Number.isInteger(engagedMs) || engagedMs < 0 || engagedMs > MAX_ENGAGED_MS) {
+      return Result.fail(`${ENGAGEMENT} needs an \`${ENGAGED_MS}\` property: whole milliseconds from 0 to ${MAX_ENGAGED_MS}`)
+    }
+  }
+  const isClientProperty = (name: string) =>
+    CLIENT_FLOCK_PROPERTIES.has(name) ||
+    (event.name === IDENTIFY && (name === ANON_DISTINCT_ID || name === DISPLAY_NAME)) ||
+    (event.name === ENGAGEMENT && (name === PAGEVIEW_ID || name === ENGAGED_MS))
   if (properties.some((name) => name.startsWith("$") && !isClientProperty(name))) {
     return Result.fail("Event property names starting with $ are reserved for Flock")
   }

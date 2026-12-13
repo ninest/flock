@@ -12,7 +12,7 @@ import {
 import { Link } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 import { request } from "./api.ts"
-import { barWidth, capitalize, countryName, formatCount, formatDuration } from "./format.ts"
+import { barWidth, capitalize, countryName, formatCount, formatOptionalDuration } from "./format.ts"
 import { isComplete, type ProjectSearch, reportQuery, sharedSearch } from "./project-search.ts"
 import { formatStart, fromOf, SESSION_COLUMNS } from "./sessions.tsx"
 import { barStyle, Notice, pending, Rows, StatusDot, useNow, wide } from "./ui.tsx"
@@ -273,7 +273,7 @@ const VisitorSessions = ({ projectId, environment, visitorId, search, timeZone }
             <span>{formatStart(s.startedAt, timeZone, now)}</span>
             <span>{fromOf(s)}</span>
             <span {...wide}>{formatCount(s.events)}</span>
-            <span {...wide}>{formatDuration(s.duration)}</span>
+            <span {...wide}>{formatOptionalDuration(s.duration)}</span>
           </Link>
         ))}
       </Rows>
