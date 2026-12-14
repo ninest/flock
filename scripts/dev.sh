@@ -31,6 +31,8 @@ docker exec flock-postgres psql -U postgres -tAc "SELECT 1 FROM pg_database WHER
 
 # Countries come from the bundled GeoIP database; fetch it once (ingest works without it).
 [[ -f packages/server/data/dbip-country-lite.mmdb ]] || ./scripts/download-geoip.sh || true
+# Network owners, for dropping web pages from datacenter networks as Bots; likewise optional.
+[[ -f packages/server/data/dbip-asn-lite.mmdb ]] || ./scripts/download-asn.sh || true
 
 # The server serves the built browser script at /flock.js; build it once, then keep rebuilding on change.
 pnpm --filter @flock/script build

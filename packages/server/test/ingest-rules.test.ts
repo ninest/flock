@@ -363,6 +363,68 @@ layer(Harness.layer())("Ingest bots", (it) => {
     }))
 })
 
+// Network owners (ASNs) for the documentation addresses used below; anything else is unknown.
+const networkOwners = {
+  "203.0.113.1": 16509, // Amazon Web Services
+  "203.0.113.2": 13335, // Cloudflare (WARP)
+  "203.0.113.3": 714, // Apple (iCloud Private Relay)
+  "203.0.113.4": 7922 // Comcast, a home ISP
+}
+
+layer(Harness.layer({ networkOwners }))("Ingest datacenter networks", (it) => {
+  const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+  const fromWebPage = (ip: string) => ({ "user-agent": chrome, origin: "https://example.com", "x-forwarded-for": ip })
+
+  it.effect("drops a web page's batch from a hosting provider's network and tallies it as datacenter", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const { body, status } = yield* send(h, production!.key, [pageview(), customEvent("Signup")], fromWebPage("203.0.113.1"))
+      assert.strictEqual(status, 200)
+      assert.strictEqual(body.accepted, 0)
+      assert.strictEqual(yield* count(h, production!.id), 0)
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 0, datacenter: 2 })
+    }))
+
+  it.effect("accepts web pages from Cloudflare WARP, iCloud Private Relay, home networks and unknown networks", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      for (const ip of ["203.0.113.2", "203.0.113.3", "203.0.113.4", "198.51.100.9"]) {
+        assert.strictEqual((yield* send(h, production!.key, [pageview()], fromWebPage(ip))).body.accepted, 1, ip)
+      }
+      assert.strictEqual(yield* count(h, production!.id), 4)
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 0, datacenter: 0 })
+    }))
+
+  it.effect("accepts a server's batch (no Origin) from a hosting provider's network", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const { origin: _, ...fromServer } = fromWebPage("203.0.113.1")
+      assert.strictEqual((yield* send(h, production!.key, [pageview(), customEvent("Signup")], fromServer)).body.accepted, 2)
+      assert.strictEqual(yield* count(h, production!.id), 1)
+    }))
+})
+
+// The harness's default network-owner layer knows no IP, like an Instance without the ASN database.
+layer(Harness.layer())("Ingest without a network-owner database", (it) => {
+  it.effect("accepts a web page's batch from any IP", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const { body } = yield* send(h, production!.key, [pageview()], {
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        origin: "https://example.com",
+        "x-forwarded-for": "203.0.113.1"
+      })
+      assert.strictEqual(body.accepted, 1)
+      assert.strictEqual(yield* count(h, production!.id), 1)
+    }))
+})
+
 describe("Private hosts", () => {
   it("treats a bracketed host that isn't an IPv6 address as private instead of throwing", () => {
     for (const host of ["[1:2:3:4:5::6:7:8:9]", "[1:2:3:4:5:6:7:8:9]", "[1::2::3]", "[g::1]", "[]", "[:::]"]) {

@@ -107,6 +107,8 @@ export interface BotSignals {
   readonly userAgent: string | undefined
   /** The `Origin` header: present on requests from web pages, such as the browser script's. */
   readonly origin: string | undefined
+  /** Whether the client IP belongs to a hosting provider's network (hosting-networks.ts). */
+  readonly datacenter: boolean
 }
 
 /**
@@ -115,6 +117,7 @@ export interface BotSignals {
  */
 export const botReason = (request: BotSignals): BotReason | undefined => {
   if (isBot(request.userAgent)) return "known_bot"
+  if (request.origin !== undefined && request.datacenter) return "datacenter"
   return undefined
 }
 

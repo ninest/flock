@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 
 const defaultPublicDir = fileURLToPath(new URL("../../dashboard/dist", import.meta.url))
 const defaultGeoIpDatabase = fileURLToPath(new URL("../data/dbip-country-lite.mmdb", import.meta.url))
+const defaultAsnDatabase = fileURLToPath(new URL("../data/dbip-asn-lite.mmdb", import.meta.url))
 const defaultScriptFile = fileURLToPath(new URL("../../script/dist/flock.js", import.meta.url))
 
 export const ServerConfig = Config.all({
@@ -19,6 +20,11 @@ export const ServerConfig = Config.all({
    * (`scripts/download-geoip.sh`); point it at a City database to get regions too.
    */
   geoIpDatabase: Config.String("FLOCK_GEOIP_DB").pipe(Config.withDefault(defaultGeoIpDatabase)),
+  /**
+   * A MaxMind-format ASN database, used to drop web pages sent from hosting providers' networks
+   * as Bots. Defaults to the bundled DB-IP IP to ASN Lite (`scripts/download-asn.sh`).
+   */
+  asnDatabase: Config.String("FLOCK_ASN_DB").pipe(Config.withDefault(defaultAsnDatabase)),
   /** The origin Members open Flock on; defaults to each request's own origin. */
   publicUrl: Config.option(Config.String("FLOCK_PUBLIC_URL")),
   /** Comma-separated extra origins allowed to sign in (e.g. the dev dashboard). */

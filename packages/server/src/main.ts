@@ -9,6 +9,7 @@ import { PgLive } from "./db.ts"
 import { GeoIp } from "./geoip.ts"
 import { AppRoutes } from "./http.ts"
 import { MigratorLive } from "./migrations/index.ts"
+import { NetworkOwners } from "./network-owners.ts"
 import { Seed } from "./seed.ts"
 
 const Main = Layer.unwrap(Effect.gen(function*() {
@@ -21,6 +22,7 @@ const Main = Layer.unwrap(Effect.gen(function*() {
   return Server.pipe(
     Layer.provide(AppWithSeed),
     Layer.provide(GeoIp.layerMmdb(config.geoIpDatabase)),
+    Layer.provide(NetworkOwners.layerMmdb(config.asnDatabase)),
     Layer.provide(Layer.effect(AuthConfig, authSettings(config))),
     Layer.provide(MigratorLive), // migrations finish before anything else is built
     Layer.provide(PgLive(config.databaseUrl))
