@@ -53,6 +53,7 @@ Deploy from the Flock template (image source `ghcr.io/ninest/flock:1` plus a Pos
 | `FLOCK_TRUSTED_ORIGINS` | no | | Comma-separated extra origins allowed to sign in, e.g. a second domain. |
 | `BETTER_AUTH_SECRET` | no | generated on first boot and kept in Postgres | Signs Member sessions; at least 32 random characters. Changing it signs every Member out. |
 | `FLOCK_GEOIP_DB` | no | the bundled DB-IP IP to Country Lite | A MaxMind-format (`.mmdb`) GeoIP database used to derive each Event's `$country` from the request IP (the IP itself is never stored). Point it at a City database, such as DB-IP IP to City Lite, to get `$region` too. Without a readable file, countries are unknown and ingest carries on. |
+| `FLOCK_ASN_DB` | no | the bundled DB-IP IP to ASN Lite | A MaxMind-format (`.mmdb`) ASN database that gives the network owner of the request IP, used to drop web pages sent from datacenter networks as Bots (see [Bots](#bots)). Without a readable file, that rule is off and ingest carries on. |
 | `FLOCK_TRUSTED_PROXIES` | no | | How many proxies in front of Flock append to `X-Forwarded-For` (e.g. `1`), or their comma-separated CIDR ranges. Unset, the header is ignored. Set it behind a reverse proxy or on Railway; see [Client IP behind a proxy](#client-ip-behind-a-proxy). |
 | `FLOCK_PASSWORD_SIGN_IN` | no | `true` | Set to `false` to turn email + password sign-up and sign-in off, leaving OIDC as the only way in. Needs `FLOCK_OIDC_ISSUER`. |
 | `FLOCK_OIDC_ISSUER` | no | | An OIDC issuer URL, e.g. `https://auth.misc.page`. When set, the sign-in page offers it. Needs the two variables below and `FLOCK_PUBLIC_URL`. See [OIDC sign-in](#oidc-sign-in). |
@@ -67,7 +68,7 @@ Contributors: every new environment variable gets a row here.
 
 ## Client IP behind a proxy
 
-Flock uses the visitor's IP for two things: looking up `$country` (and `$region`), and, in cookieless Tracking mode, hashing it with the User-Agent and a daily salt into the Visitor ID. The IP itself is never stored.
+Flock uses the visitor's IP for three things: looking up `$country` (and `$region`), looking up its network owner to spot [Bots](#bots) on datacenter networks, and, in cookieless Tracking mode, hashing it with the User-Agent and a daily salt into the Visitor ID. The IP itself is never stored.
 
 Behind a reverse proxy, the connection comes from the proxy, and the visitor's IP is in `X-Forwarded-For`. Any client can put whatever it likes in that header, so Flock only reads it as far as `FLOCK_TRUSTED_PROXIES` says your proxies vouch for it:
 
@@ -77,12 +78,26 @@ Behind a reverse proxy, the connection comes from the proxy, and the visitor's I
 | a hop count, e.g. `1` | The address that many entries from the right of `X-Forwarded-For`. Use the number of proxies in front of Flock that each append the address they saw: `1` behind a single Caddy, Traefik, nginx or `tailscale serve`. |
 | CIDRs, e.g. `10.0.0.0/8, fd00::/8` | The right-most address in `X-Forwarded-For` (after the connection's address) that isn't in these ranges. Use it when you know your proxies' addresses rather than how many there are. |
 
-Without it, every Event behind a proxy gets the proxy's country, and in cookieless mode all visitors with the same browser look like one Visitor. With a hop count that's too high, a client can choose its own IP; too low, and you get your proxy's IP.
+Without it, every Event behind a proxy gets the proxy's country (and a proxy on a cloud host would make every web page a Bot), and in cookieless mode all visitors with the same browser look like one Visitor. With a hop count that's too high, a client can choose its own IP; too low, and you get your proxy's IP.
 
 - **Docker Compose** with a reverse proxy on the host: `FLOCK_TRUSTED_PROXIES=1` in `.env`.
 - **Railway:** set `FLOCK_TRUSTED_PROXIES=1`. Railway's edge proxy appends the address it sees to `X-Forwarded-For`, so the right-most entry is the client. Railway doesn't document this contract firmly, so check it after deploying: send an Event with a made-up `X-Forwarded-For: 1.2.3.4` and confirm its country is yours, not 1.2.3.4's.
 
-IP geolocation by [DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+IP geolocation and network owners by [DB-IP](https://db-ip.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Bots
+
+Flock counts people, so Ingest drops requests from Bots without storing their Events, judging each request by how it arrives (never by what it does on the site). A request is a Bot when:
+
+- its User-Agent is a known bot or automated browser (crawlers, link previewers, uptime monitors, headless browsers);
+- it comes from a web page (it has an `Origin` header) but has no User-Agent;
+- it comes from a web page and its IP belongs to a datacenter network: a hosting provider's, such as AWS, Google Cloud, Azure, DigitalOcean or Hetzner. Flock finds the network's owner (ASN) in the bundled DB-IP IP to ASN Lite database, which the image build downloads fresh each time like the country database, and checks it against a list of datacenter networks in `packages/server/src/datacenter-networks.ts`. Set `FLOCK_ASN_DB` to use another MaxMind-format ASN database; without one, this rule is off.
+
+Events sent from your own servers (no `Origin` header) are judged only by their User-Agent, so server-side tracking keeps working from any network, with or without a User-Agent.
+
+Some VPN users aren't counted: a VPN or proxy that runs on one of the listed datacenter networks looks like a cloud server. Cloudflare and Apple are left off the list on purpose, so visitors using Cloudflare WARP or iCloud Private Relay still count.
+
+Only the number of dropped Events is kept, per Environment, day and reason. Project settings shows it for the last 30 days, so a sudden flood of Bot traffic stands out. Filtering is always on.
 
 ## OIDC sign-in
 

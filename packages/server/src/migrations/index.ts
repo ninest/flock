@@ -26,6 +26,8 @@ import formRedirectUrl from "./0016_form_redirect_url.ts"
 import moderation from "./0017_moderation.ts"
 import guideLinks from "./0018_guide_links.ts"
 import eventUuidTs from "./0019_event_uuid_ts.ts"
+import botTally from "./0020_bot_tally.ts"
+import botCleanup from "./0021_bot_cleanup.ts"
 
 export const migrations = PgMigrator.fromRecord({
   "0001_init": init,
@@ -46,7 +48,9 @@ export const migrations = PgMigrator.fromRecord({
   "0016_form_redirect_url": formRedirectUrl,
   "0017_moderation": moderation,
   "0018_guide_links": guideLinks,
-  "0019_event_uuid_ts": eventUuidTs
+  "0019_event_uuid_ts": eventUuidTs,
+  "0020_bot_tally": botTally,
+  "0021_bot_cleanup": botCleanup
 })
 
 export const MigratorLive = PgMigrator.layer({ loader: migrations, table: "flock_migrations" }).pipe(

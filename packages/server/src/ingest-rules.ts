@@ -1,6 +1,6 @@
 // The Ingest pipeline's rules, as pure steps (see ingest.ts for the order):
-// origin check, bot filter, per-Event validation and limits, and the Event time.
-import { IngestEvent, IngestLimits } from "@flock/shared"
+// origin check, Bot rules, per-Event validation and limits, and the Event time.
+import { type BotReason, IngestEvent, IngestLimits } from "@flock/shared"
 import { DateTime, Duration, Option, Result, Schema } from "effect"
 import { AUDIENCE_PROPERTIES } from "./enrichment.ts"
 
@@ -99,8 +99,43 @@ export const originAllowed = (origin: string | undefined, allowedOrigins: Readon
 const BOT =
   /(?<!cu)bot\b|bot\/|crawl|spider|slurp|headless|phantomjs|puppeteer|playwright|selenium|webdriver|lighthouse|pagespeed|gtmetrix|pingdom|uptime|externalhit|embedly|preview|archiver|scraper/i
 
-/** Known bots and headless browsers. A missing user agent (servers, native apps) is not a bot. */
-export const isBot = (userAgent: string | undefined) => userAgent !== undefined && userAgent.trim() !== "" && BOT.test(userAgent)
+/** No user agent at all, or only whitespace. */
+const isMissing = (userAgent: string | undefined) => userAgent === undefined || userAgent.trim() === ""
+
+/**
+ * Known bots and headless browsers, by user agent. A missing or empty user agent isn't one here:
+ * servers and native apps often send none. Only a web page with none is a Bot (see `botReason`).
+ */
+export const isBot = (userAgent: string | undefined) => !isMissing(userAgent) && BOT.test(userAgent ?? "")
+
+/**
+ * Whether a request comes from a web page: it has an `Origin` header, as every browser adds to a
+ * web page's cross-origin request. An empty Origin counts too: browsers never send one, so it is
+ * forged, and `originAllowed` judges it as a web page's (refused unless any origin is allowed).
+ * Servers and native apps send none.
+ */
+export const isFromWebPage = (origin: string | null | undefined) => origin !== undefined && origin !== null
+
+/** What Ingest knows about a request when it judges whether it is a Bot. */
+export interface BotSignals {
+  readonly userAgent: string | undefined
+  /** Whether the request comes from a web page (`isFromWebPage`), such as the browser script's. */
+  readonly fromWebPage: boolean
+  /** Whether the client IP belongs to a datacenter network (datacenter-networks.ts). */
+  readonly datacenter: boolean
+}
+
+/**
+ * Why a request is a Bot (ADR 0009), judged by how it arrives and never by what it does, or
+ * undefined when it isn't one. Each rule is a line here, returning its reason.
+ */
+export const botReason = (request: BotSignals): BotReason | undefined => {
+  if (isBot(request.userAgent)) return "known_bot"
+  // Every browser sends a user agent; servers needn't.
+  if (request.fromWebPage && isMissing(request.userAgent)) return "no_user_agent"
+  if (request.fromWebPage && request.datacenter) return "datacenter"
+  return undefined
+}
 
 // --- Events ------------------------------------------------------------------
 

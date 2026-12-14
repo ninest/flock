@@ -22,6 +22,18 @@ const send = (h: H, key: string, events: ReadonlyArray<unknown>, headers: Record
     return { status: response.status, body: (await response.json()) as IngestResult & { _tag?: string } }
   })
 
+const at = (iso: string) => TestClock.setTime(Date.parse(iso))
+
+/** Seeds a Member and returns their browser, signed in. */
+const signedIn = (h: H, email: string) =>
+  Effect.gen(function*() {
+    const password = `${email}-password`
+    yield* h.seedMember({ email, password })
+    const browser = yield* h.browser()
+    yield* browser.signIn({ email, password })
+    return browser
+  })
+
 const count = (h: H, environmentId: EnvironmentId) => h.pageviewCount(environmentId, allTime)
 
 layer(Harness.layer())("Ingest limits and reserved names", (it) => {
@@ -156,7 +168,8 @@ layer(Harness.layer())("Ingest dedupe and timestamps", (it) => {
 })
 
 layer(Harness.layer())("Ingest origins", (it) => {
-  const fromOrigin = (h: H, key: string, origin: string) => send(h, key, [pageview()], { origin })
+  const browser = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
+  const fromOrigin = (h: H, key: string, origin: string) => send(h, key, [pageview()], { origin, "user-agent": browser })
 
   it.effect("production rejects localhost and private-network origins by default, and accepts public ones", () =>
     Effect.gen(function*() {
@@ -299,6 +312,150 @@ layer(Harness.layer())("Ingest bots", (it) => {
 
       const person = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
       assert.strictEqual((yield* send(h, production!.key, [pageview()], { "user-agent": person })).body.accepted, 1)
+      assert.strictEqual(yield* count(h, production!.id), 1)
+    }))
+
+  it.effect("tallies the Events it drops per Environment, UTC day and reason", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production, dev] } = yield* h.createProject({ environments: ["dev"] })
+      const googlebot = { "user-agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)" }
+
+      yield* at("2026-03-10T23:30:00Z")
+      yield* send(h, production!.key, [pageview(), customEvent("Signup"), pageview()], googlebot)
+      yield* send(h, production!.key, [pageview(), pageview()], googlebot)
+      yield* send(h, dev!.key, [pageview()], googlebot)
+      yield* at("2026-03-11T00:30:00Z")
+      yield* send(h, production!.key, [pageview()], googlebot)
+      assert.strictEqual(yield* count(h, production!.id), 0)
+
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.strictEqual(tally.days.length, 30)
+      assert.deepStrictEqual(tally.days[0], { date: "2026-02-10", reasons: { known_bot: 0, no_user_agent: 0, datacenter: 0 } })
+      assert.deepStrictEqual(tally.days.slice(-2), [
+        { date: "2026-03-10", reasons: { known_bot: 5, no_user_agent: 0, datacenter: 0 } },
+        { date: "2026-03-11", reasons: { known_bot: 1, no_user_agent: 0, datacenter: 0 } }
+      ])
+      assert.deepStrictEqual(tally.totals, { known_bot: 6, no_user_agent: 0, datacenter: 0 })
+
+      const devTally = yield* h.client.bots.tally({ params: { environmentId: dev!.id } })
+      assert.deepStrictEqual(devTally.totals, { known_bot: 1, no_user_agent: 0, datacenter: 0 })
+
+      // Thirty days on, the first day has left the window.
+      yield* at("2026-04-09T12:00:00Z")
+      const later = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.strictEqual(later.days[0]!.date, "2026-03-11")
+      assert.deepStrictEqual(later.totals, { known_bot: 1, no_user_agent: 0, datacenter: 0 })
+    }))
+
+  it.effect("drops a web page's Events sent with no user agent, but accepts a server's", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const page = { origin: "https://example.com" }
+
+      for (const headers of [page, { ...page, "user-agent": "" }, { ...page, "user-agent": "   " }]) {
+        const { body, status } = yield* send(h, production!.key, [pageview(), customEvent("Signup")], headers)
+        assert.strictEqual(status, 200, JSON.stringify(headers))
+        assert.strictEqual(body.accepted, 0, JSON.stringify(headers))
+      }
+      assert.strictEqual(yield* count(h, production!.id), 0)
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 6, datacenter: 0 })
+
+      // Servers and native apps send no Origin, and often no user agent.
+      assert.strictEqual((yield* send(h, production!.key, [pageview()])).body.accepted, 1)
+      assert.strictEqual((yield* send(h, production!.key, [pageview()], { "user-agent": "" })).body.accepted, 1)
+      assert.strictEqual(yield* count(h, production!.id), 2)
+    }))
+
+  it.effect("a Project viewer reads the Bot tally, and someone outside the Project can't", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production], id: projectId } = yield* h.createProject({})
+      yield* send(h, production!.key, [pageview()], { "user-agent": "facebookexternalhit/1.1" })
+      const viewer = yield* signedIn(h, "vera@example.com")
+      const stranger = yield* signedIn(h, "sam@example.com")
+      yield* h.client.projects.addMember({ params: { projectId }, payload: { email: "vera@example.com", role: "viewer" } })
+
+      const tally = yield* viewer.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.strictEqual(tally.totals.known_bot, 1)
+      const refused = yield* stranger.client.bots.tally({ params: { environmentId: production!.id } }).pipe(Effect.flip)
+      assert.strictEqual(refused._tag, "EnvironmentNotFound")
+    }))
+})
+
+// Network owners (ASNs) for the documentation addresses used below; anything else is unknown.
+const networkOwners = {
+  "203.0.113.1": 16509, // Amazon Web Services
+  "203.0.113.2": 13335, // Cloudflare (WARP)
+  "203.0.113.3": 714, // Apple (iCloud Private Relay)
+  "203.0.113.4": 7922 // Comcast, a home ISP
+}
+
+layer(Harness.layer({ networkOwners }))("Ingest datacenter networks", (it) => {
+  const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+  const fromWebPage = (ip: string) => ({ "user-agent": chrome, origin: "https://example.com", "x-forwarded-for": ip })
+
+  it.effect("drops a web page's batch from a datacenter network and tallies it as datacenter", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const { body, status } = yield* send(h, production!.key, [pageview(), customEvent("Signup")], fromWebPage("203.0.113.1"))
+      assert.strictEqual(status, 200)
+      assert.strictEqual(body.accepted, 0)
+      assert.strictEqual(yield* count(h, production!.id), 0)
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 0, datacenter: 2 })
+    }))
+
+  it.effect("accepts web pages from Cloudflare WARP, iCloud Private Relay, home networks and unknown networks", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      for (const ip of ["203.0.113.2", "203.0.113.3", "203.0.113.4", "198.51.100.9"]) {
+        assert.strictEqual((yield* send(h, production!.key, [pageview()], fromWebPage(ip))).body.accepted, 1, ip)
+      }
+      assert.strictEqual(yield* count(h, production!.id), 4)
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 0, datacenter: 0 })
+    }))
+
+  it.effect("accepts a server's batch (no Origin) from a datacenter network", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const { origin: _, ...fromServer } = fromWebPage("203.0.113.1")
+      assert.strictEqual((yield* send(h, production!.key, [pageview(), customEvent("Signup")], fromServer)).body.accepted, 2)
+      assert.strictEqual(yield* count(h, production!.id), 1)
+    }))
+  it.effect("treats a request with an empty Origin header as a web page, on an Environment that allows any origin", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      yield* h.client.environments.update({ params: { environmentId: production!.id }, payload: { allowedOrigins: ["*"] } })
+      const emptyOrigin = { ...fromWebPage("203.0.113.1"), origin: "" }
+      assert.strictEqual((yield* send(h, production!.key, [pageview()], emptyOrigin)).body.accepted, 0)
+      const { "user-agent": _, ...noUserAgent } = { ...fromWebPage("203.0.113.4"), origin: "" }
+      assert.strictEqual((yield* send(h, production!.key, [pageview()], noUserAgent)).body.accepted, 0)
+      assert.strictEqual(yield* count(h, production!.id), 0)
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 1, datacenter: 1 })
+    }))
+})
+
+// The harness's default network-owner layer knows no IP, like an Instance without the ASN database.
+layer(Harness.layer())("Ingest without a network-owner database", (it) => {
+  it.effect("accepts a web page's batch from any IP", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const { body } = yield* send(h, production!.key, [pageview()], {
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        origin: "https://example.com",
+        "x-forwarded-for": "203.0.113.1"
+      })
+      assert.strictEqual(body.accepted, 1)
       assert.strictEqual(yield* count(h, production!.id), 1)
     }))
 })
