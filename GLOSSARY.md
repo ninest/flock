@@ -61,6 +61,10 @@ _Avoid_: Attribute, param, "property" on its own (confusable with Project)
 The person or device an Event is attributed to, as seen by Flock.
 _Avoid_: User, client
 
+**Bot**:
+Traffic from a program rather than a person: crawlers, link previewers, monitors, automated browsers, web pages requested with no user agent, and web pages loaded from a datacenter network. Flock judges a Bot by how its requests arrive, never by what it does on the site, and drops its Events: they are never stored or shown in reports, and only a daily tally of them is kept.
+_Avoid_: Spam, invalid traffic, robot
+
 **Session**:
 A run of Events from one Visitor that ends after 30 minutes without activity.
 _Avoid_: Visit
