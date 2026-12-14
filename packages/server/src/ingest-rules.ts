@@ -1,6 +1,6 @@
 // The Ingest pipeline's rules, as pure steps (see ingest.ts for the order):
-// origin check, bot filter, per-Event validation and limits, and the Event time.
-import { IngestEvent, IngestLimits } from "@flock/shared"
+// origin check, Bot rules, per-Event validation and limits, and the Event time.
+import { type BotReason, IngestEvent, IngestLimits } from "@flock/shared"
 import { DateTime, Duration, Option, Result, Schema } from "effect"
 import { AUDIENCE_PROPERTIES } from "./enrichment.ts"
 
@@ -101,6 +101,22 @@ const BOT =
 
 /** Known bots and headless browsers. A missing user agent (servers, native apps) is not a bot. */
 export const isBot = (userAgent: string | undefined) => userAgent !== undefined && userAgent.trim() !== "" && BOT.test(userAgent)
+
+/** What Ingest knows about a request when it judges whether it is a Bot. */
+export interface BotSignals {
+  readonly userAgent: string | undefined
+  /** The `Origin` header: present on requests from web pages, such as the browser script's. */
+  readonly origin: string | undefined
+}
+
+/**
+ * Why a request is a Bot (ADR 0009), judged by how it arrives and never by what it does, or
+ * undefined when it isn't one. Each rule is a line here, returning its reason.
+ */
+export const botReason = (request: BotSignals): BotReason | undefined => {
+  if (isBot(request.userAgent)) return "known_bot"
+  return undefined
+}
 
 // --- Events ------------------------------------------------------------------
 

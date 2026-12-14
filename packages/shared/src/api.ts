@@ -27,6 +27,7 @@ import { IngestBatch, IngestResult, OriginNotAllowed, UnknownKey } from "./inges
 import { filtersField, LiveVisitors, Overview, OverviewQuery, Top, TopQuery } from "./reports.ts"
 import { CustomEventsGroup } from "./custom-events.ts"
 import { VisitorsGroup } from "./visitors.ts"
+import { BotsGroup } from "./bots.ts"
 import { AnnotationsGroup } from "./annotations.ts"
 import { GuideLinksGroup } from "./guide-links.ts"
 import { FormsGroup, SubmitGroup } from "./forms.ts"
@@ -282,6 +283,7 @@ export class FlockApi extends HttpApi.make("flock")
   .add(ProjectsGroup)
   .add(EnvironmentsGroup)
   .add(ReportsGroup)
+  .add(BotsGroup)
   .add(CustomEventsGroup)
   .add(VisitorsGroup)
   .add(AnnotationsGroup)

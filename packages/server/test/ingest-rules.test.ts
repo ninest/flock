@@ -22,6 +22,18 @@ const send = (h: H, key: string, events: ReadonlyArray<unknown>, headers: Record
     return { status: response.status, body: (await response.json()) as IngestResult & { _tag?: string } }
   })
 
+const at = (iso: string) => TestClock.setTime(Date.parse(iso))
+
+/** Seeds a Member and returns their browser, signed in. */
+const signedIn = (h: H, email: string) =>
+  Effect.gen(function*() {
+    const password = `${email}-password`
+    yield* h.seedMember({ email, password })
+    const browser = yield* h.browser()
+    yield* browser.signIn({ email, password })
+    return browser
+  })
+
 const count = (h: H, environmentId: EnvironmentId) => h.pageviewCount(environmentId, allTime)
 
 layer(Harness.layer())("Ingest limits and reserved names", (it) => {
@@ -300,6 +312,54 @@ layer(Harness.layer())("Ingest bots", (it) => {
       const person = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
       assert.strictEqual((yield* send(h, production!.key, [pageview()], { "user-agent": person })).body.accepted, 1)
       assert.strictEqual(yield* count(h, production!.id), 1)
+    }))
+
+  it.effect("tallies the Events it drops per Environment, UTC day and reason", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production, dev] } = yield* h.createProject({ environments: ["dev"] })
+      const googlebot = { "user-agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)" }
+
+      yield* at("2026-03-10T23:30:00Z")
+      yield* send(h, production!.key, [pageview(), customEvent("Signup"), pageview()], googlebot)
+      yield* send(h, production!.key, [pageview(), pageview()], googlebot)
+      yield* send(h, dev!.key, [pageview()], googlebot)
+      yield* at("2026-03-11T00:30:00Z")
+      yield* send(h, production!.key, [pageview()], googlebot)
+      assert.strictEqual(yield* count(h, production!.id), 0)
+
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.strictEqual(tally.days.length, 30)
+      assert.deepStrictEqual(tally.days[0], { date: "2026-02-10", reasons: { known_bot: 0, no_user_agent: 0, datacenter: 0 } })
+      assert.deepStrictEqual(tally.days.slice(-2), [
+        { date: "2026-03-10", reasons: { known_bot: 5, no_user_agent: 0, datacenter: 0 } },
+        { date: "2026-03-11", reasons: { known_bot: 1, no_user_agent: 0, datacenter: 0 } }
+      ])
+      assert.deepStrictEqual(tally.totals, { known_bot: 6, no_user_agent: 0, datacenter: 0 })
+
+      const devTally = yield* h.client.bots.tally({ params: { environmentId: dev!.id } })
+      assert.deepStrictEqual(devTally.totals, { known_bot: 1, no_user_agent: 0, datacenter: 0 })
+
+      // Thirty days on, the first day has left the window.
+      yield* at("2026-04-09T12:00:00Z")
+      const later = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.strictEqual(later.days[0]!.date, "2026-03-11")
+      assert.deepStrictEqual(later.totals, { known_bot: 1, no_user_agent: 0, datacenter: 0 })
+    }))
+
+  it.effect("a Project viewer reads the Bot tally, and someone outside the Project can't", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production], id: projectId } = yield* h.createProject({})
+      yield* send(h, production!.key, [pageview()], { "user-agent": "facebookexternalhit/1.1" })
+      const viewer = yield* signedIn(h, "vera@example.com")
+      const stranger = yield* signedIn(h, "sam@example.com")
+      yield* h.client.projects.addMember({ params: { projectId }, payload: { email: "vera@example.com", role: "viewer" } })
+
+      const tally = yield* viewer.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.strictEqual(tally.totals.known_bot, 1)
+      const refused = yield* stranger.client.bots.tally({ params: { environmentId: production!.id } }).pipe(Effect.flip)
+      assert.strictEqual(refused._tag, "EnvironmentNotFound")
     }))
 })
 

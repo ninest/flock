@@ -1,9 +1,12 @@
 // A Project's settings page: the current Environment's key, snippet and allowed origins, the setup
-// prompt for coding agents, adding an Environment, the Project's name, time zone and Tracking mode, deletion, its Annotations, and
-// sharing. Viewers see only the Annotations and who the Project is shared with; the controls they
-// can't use are hidden.
+// prompt for coding agents, adding an Environment, the Project's name, time zone and Tracking mode, deletion, the
+// Bots filtered from the Environment, its Annotations, and sharing. Viewers see only the Bots filtered, the
+// Annotations and who the Project is shared with; the controls they can't use are hidden.
 import {
+  BOT_REASONS,
+  type BotReason,
   type Environment,
+  type EnvironmentId,
   type MemberId,
   PRODUCTION,
   type Project,
@@ -19,6 +22,8 @@ import { AnnotationList } from "./chart-annotations.tsx"
 import { useProject } from "./projects.tsx"
 import { type ProjectSearch, sharedSearch } from "./project-search.ts"
 import { SetupPrompt } from "./setup-prompt.tsx"
+import { formatCount } from "./format.ts"
+import { Sparkline } from "./sparkline-chart.tsx"
 import { environmentOf, Shell } from "./shell.tsx"
 import { Notice, useAction } from "./ui.tsx"
 import { usePoll } from "./use-poll.ts"
@@ -70,6 +75,7 @@ export const SettingsPage = ({ projectId, search }: { projectId: ProjectId; sear
             </>
           )
           : <p className="dim">You're a viewer of {project.name}: you see its reports for every Environment but can't change it.</p>}
+        <BotsFiltered key={`bots-${environment.id}`} environmentId={environment.id} environmentName={environment.name} />
         <Annotations project={project} />
         <Sharing project={project} onChange={reload} />
       </div>
@@ -257,6 +263,53 @@ const ProjectSettings = ({ project, onChange }: { project: Project; onChange: ()
       </form>
       <div><button type="button" className="btn btn-danger" disabled={action.busy} onClick={remove}>Delete Project</button></div>
       {action.alert}
+    </Section>
+  )
+}
+
+const BOT_REASON_LABELS: Record<BotReason, string> = {
+  known_bot: "Known bots",
+  no_user_agent: "No user agent",
+  datacenter: "Datacenter network"
+}
+
+/**
+ * The Bot tally of one Environment (ADR 0009): Events dropped as Bots over the last 30 UTC days, in
+ * total, by reason and per day, so a flood of Bot traffic stands out.
+ */
+export const BotsFiltered = ({ environmentId, environmentName }: { environmentId: EnvironmentId; environmentName: string }) => {
+  const { data, error } = usePoll(() => request((api) => api.bots.tally({ params: { environmentId } })), [environmentId], 60_000)
+  const total = data ? BOT_REASONS.reduce((sum, reason) => sum + data.totals[reason], 0) : 0
+  return (
+    <Section title="Bots filtered in the last 30 days" testId="bots-filtered">
+      <p className="dim">
+        Crawlers, link previewers, automated browsers and other programs. Their Events are dropped when they arrive, never stored or counted in reports.
+      </p>
+      {!data
+        ? error ? <Notice alert>Could not load the Bots filtered.</Notice> : <Notice>Loading…</Notice>
+        : total === 0
+        ? <Notice>No Bots were filtered from {environmentName} in the last 30 days.</Notice>
+        : (
+          <>
+            <p><strong>{formatCount(total)}</strong> Events dropped from {environmentName}</p>
+            <ul className="people">
+              {BOT_REASONS.map((reason) => (
+                <li key={reason} data-testid="bot-reason">
+                  <span>{BOT_REASON_LABELS[reason]}</span>
+                  <span>{formatCount(data.totals[reason])}</span>
+                </li>
+              ))}
+            </ul>
+            <div>
+              <div className="dim">Per day, UTC</div>
+              <Sparkline
+                width={300}
+                label="Bot Events dropped per day"
+                values={data.days.map(({ reasons }) => BOT_REASONS.reduce((sum, reason) => sum + reasons[reason], 0))}
+              />
+            </div>
+          </>
+        )}
     </Section>
   )
 }

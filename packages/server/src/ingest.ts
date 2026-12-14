@@ -1,5 +1,5 @@
 // Ingest: a batch of raw Events for one Environment, plus who sent it -> stored Events.
-// Pipeline, one step each: key -> Environment, origin check, bot filter, per-Event
+// Pipeline, one step each: key -> Environment, origin check, Bot rules (dropped, tallied), per-Event
 // validation and limits, Event time, enrichment, Visitor derivation, then (in one
 // transaction) dedupe by Event UUID, Session assignment and the insert. The rules are
 // pure functions in ingest-rules.ts; add new steps as their own services rather than
@@ -8,9 +8,10 @@ import { PgClient } from "@effect/sql-pg"
 import { type IngestBatch, type IngestEvent, type IngestRejection, type IngestResult, OriginNotAllowed, type TrackingMode, UnknownKey } from "@flock/shared"
 import { Array as Arr, Context, DateTime, Effect, Layer, Result } from "effect"
 import type { SqlError } from "effect/sql/SqlError"
+import { Bots } from "./bots.ts"
 import { Enrichment, type RequestContext } from "./enrichment.ts"
 import { EventPartitions } from "./event-partitions.ts"
-import { ANON_DISTINCT_ID, displayNameOf, ENGAGEMENT, eventTime, IDENTIFY, isBot, originAllowed, PAGEVIEW, PAGEVIEW_ID, rawUuid, validateEvent } from "./ingest-rules.ts"
+import { ANON_DISTINCT_ID, botReason, displayNameOf, ENGAGEMENT, eventTime, IDENTIFY, originAllowed, PAGEVIEW, PAGEVIEW_ID, rawUuid, validateEvent } from "./ingest-rules.ts"
 import { Sessions } from "./sessions.ts"
 import { type VisitorId, Visitors } from "./visitors.ts"
 
@@ -50,6 +51,7 @@ export class Ingest extends Context.Service<Ingest, {
       const enrichment = yield* Enrichment
       const visitors = yield* Visitors
       const sessions = yield* Sessions
+      const bots = yield* Bots
 
       const environmentByKey = (key: string) =>
         sql<{ id: string; projectId: string; allowedOrigins: ReadonlyArray<string>; trackingMode: TrackingMode }>`
@@ -184,8 +186,13 @@ export class Ingest extends Context.Service<Ingest, {
             message: `This Environment doesn't accept Events from ${request.origin}. Add it to the Environment's allowed origins.`
           })
         }
-        // Bots are dropped silently: nothing stored, nothing to learn from the response.
-        if (isBot(request.userAgent ?? undefined)) return { accepted: 0, rejected: [] }
+        // Bots are dropped silently: nothing stored, nothing to learn from the response. Only the
+        // number of Events dropped is kept, in the Bot tally.
+        const bot = botReason({ userAgent: request.userAgent ?? undefined, origin: request.origin ?? undefined })
+        if (bot !== undefined) {
+          yield* bots.tallyDropped({ environmentId: environment.id, reason: bot, events: batch.events.length })
+          return { accepted: 0, rejected: [] }
+        }
 
         const receivedAt = yield* DateTime.now
         const { rejected, valid } = validate(batch.events, receivedAt)
