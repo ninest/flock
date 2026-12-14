@@ -1,6 +1,6 @@
 // Seam 1 harness: the whole server (HTTP API + static files) running in-process
 // against a throwaway real Postgres database, with the Effect test layers for
-// the clock (TestClock, from @effect/vitest) and the GeoIP lookup (a fixed table).
+// the clock (TestClock, from @effect/vitest), and the GeoIP and network-owner lookups (fixed tables).
 //
 // Usage:
 //   layer(Harness.layer())("Suite", (it) => {
@@ -53,6 +53,7 @@ import { GeoIp } from "../src/geoip.ts"
 import { AppRoutes } from "../src/http.ts"
 import { makeEnvironmentKey } from "../src/keys.ts"
 import { MigratorLive } from "../src/migrations/index.ts"
+import { NetworkOwners } from "../src/network-owners.ts"
 import { Projects } from "../src/projects.ts"
 import { Seed } from "../src/seed.ts"
 import { type OidcStub, startOidcStub } from "./oidc-stub.ts"
@@ -66,6 +67,8 @@ export const scriptFile = fileURLToPath(new URL("./fixtures/flock.js", import.me
 export interface HarnessOptions {
   /** IP address -> ISO country code (or country and region), served by the GeoIP test layer. */
   readonly geoIp?: Record<string, string | { readonly country: string; readonly region?: string }>
+  /** IP address -> network owner's ASN, served by the network-owner test layer (default: every owner unknown). */
+  readonly networkOwners?: Record<string, number>
   /** FLOCK_ADMIN_EMAIL (default `owner@flock.test`). */
   readonly adminEmail?: string
   /** FLOCK_ADMIN_PASSWORD: boot ensures the FLOCK_ADMIN_EMAIL Instance admin exists with it. */
@@ -284,6 +287,7 @@ export class Harness extends Context.Service<Harness, {
         const Deps = AppLive(databaseUrl).pipe(
           Layer.provideMerge(Layer.succeed(AuthConfig, settings)),
           Layer.provideMerge(GeoIp.layerFixed(options.geoIp ?? {})),
+          Layer.provideMerge(NetworkOwners.layerFixed(options.networkOwners ?? {})),
           Layer.provideMerge(MigratorLive),
           Layer.provideMerge(PgLive(databaseUrl)),
           Layer.provideMerge(NodeHttpServer.layerHttpServices)

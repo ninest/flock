@@ -11,7 +11,9 @@ import type { SqlError } from "effect/sql/SqlError"
 import { Bots } from "./bots.ts"
 import { Enrichment, type RequestContext } from "./enrichment.ts"
 import { EventPartitions } from "./event-partitions.ts"
+import { isHostingNetwork } from "./hosting-networks.ts"
 import { ANON_DISTINCT_ID, botReason, displayNameOf, ENGAGEMENT, eventTime, IDENTIFY, originAllowed, PAGEVIEW, PAGEVIEW_ID, rawUuid, validateEvent } from "./ingest-rules.ts"
+import { NetworkOwners } from "./network-owners.ts"
 import { Sessions } from "./sessions.ts"
 import { type VisitorId, Visitors } from "./visitors.ts"
 
@@ -52,6 +54,7 @@ export class Ingest extends Context.Service<Ingest, {
       const visitors = yield* Visitors
       const sessions = yield* Sessions
       const bots = yield* Bots
+      const networkOwners = yield* NetworkOwners
 
       const environmentByKey = (key: string) =>
         sql<{ id: string; projectId: string; allowedOrigins: ReadonlyArray<string>; trackingMode: TrackingMode }>`
@@ -188,7 +191,9 @@ export class Ingest extends Context.Service<Ingest, {
         }
         // Bots are dropped silently: nothing stored, nothing to learn from the response. Only the
         // number of Events dropped is kept, in the Bot tally.
-        const bot = botReason({ userAgent: request.userAgent ?? undefined, origin: request.origin ?? undefined })
+        // Only a web page's network is looked up: server requests are never judged by it.
+        const asn = request.origin && request.ip ? yield* networkOwners.lookup(request.ip) : null
+        const bot = botReason({ userAgent: request.userAgent ?? undefined, origin: request.origin ?? undefined, datacenter: isHostingNetwork(asn) })
         if (bot !== undefined) {
           yield* bots.tallyDropped({ environmentId: environment.id, reason: bot, events: batch.events.length })
           return { accepted: 0, rejected: [] }

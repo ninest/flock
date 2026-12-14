@@ -1,4 +1,4 @@
-// The server's services, without infrastructure (Postgres, migrations, GeoIP,
+// The server's services, without infrastructure (Postgres, migrations, GeoIP, network owners,
 // AuthConfig, HTTP). Better Auth keeps its own pool, so it takes the database URL.
 // main.ts provides the real infrastructure; the Seam 1 harness provides test layers.
 import { Layer, type Redacted } from "effect"

@@ -113,6 +113,8 @@ export interface BotSignals {
   readonly userAgent: string | undefined
   /** The `Origin` header: present on requests from web pages, such as the browser script's. */
   readonly origin: string | undefined
+  /** Whether the client IP belongs to a hosting provider's network (hosting-networks.ts). */
+  readonly datacenter: boolean
 }
 
 /**
@@ -123,6 +125,7 @@ export const botReason = (request: BotSignals): BotReason | undefined => {
   if (isBot(request.userAgent)) return "known_bot"
   // Every browser sends a user agent, and a web page's request has an Origin; servers have neither.
   if (request.origin !== undefined && isMissing(request.userAgent)) return "no_user_agent"
+  if (request.origin !== undefined && request.datacenter) return "datacenter"
   return undefined
 }
 

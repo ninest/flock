@@ -26,6 +26,12 @@ WORKDIR /app
 COPY scripts/download-geoip.sh scripts/
 RUN sh scripts/download-geoip.sh /app/geoip/dbip-country-lite.mmdb
 
+# The bundled network-owner database: DB-IP IP to ASN Lite (CC BY 4.0), about 5 MB compressed.
+FROM node:24-alpine AS asn
+WORKDIR /app
+COPY scripts/download-asn.sh scripts/
+RUN sh scripts/download-asn.sh /app/asn/dbip-asn-lite.mmdb
+
 FROM node:24-alpine
 LABEL org.opencontainers.image.source="https://github.com/ninest/flock" \
       org.opencontainers.image.description="Flock: self-hostable, event-based analytics on Postgres"
@@ -42,6 +48,7 @@ COPY packages/shared/src packages/shared/src
 COPY --from=build /app/packages/dashboard/dist packages/dashboard/dist
 COPY --from=build /app/packages/script/dist packages/script/dist
 COPY --from=geoip /app/geoip/dbip-country-lite.mmdb packages/server/data/dbip-country-lite.mmdb
+COPY --from=asn /app/asn/dbip-asn-lite.mmdb packages/server/data/dbip-asn-lite.mmdb
 USER node
 EXPOSE 2100
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \
