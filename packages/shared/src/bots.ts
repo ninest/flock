@@ -11,9 +11,12 @@ export const BOT_REASONS = [
   "known_bot",
   /** A web page (it has an Origin header) with no user agent. */
   "no_user_agent",
-  /** A web page whose IP belongs to a hosting provider's network. */
+  /** A web page whose IP belongs to a datacenter network. */
   "datacenter"
 ] as const
+
+/** The Bot tally covers this many UTC days, today included. */
+export const BOT_TALLY_DAYS = 30
 
 /** Why a request was dropped as a Bot. */
 export const BotReason = Schema.Literals(BOT_REASONS)
@@ -27,11 +30,11 @@ export type BotCounts = typeof BotCounts.Type
 export const BotDay = Schema.Struct({ date: Schema.String, reasons: BotCounts })
 export type BotDay = typeof BotDay.Type
 
-/** The last 30 UTC days of an Environment's Bot tally. */
+/** The last `BOT_TALLY_DAYS` UTC days of an Environment's Bot tally. */
 export const BotTally = Schema.Struct({
-  /** Every one of the 30 UTC days, oldest first, ending today; days with nothing dropped count zero. */
+  /** Every one of the `BOT_TALLY_DAYS` UTC days, oldest first, ending today; days with nothing dropped count zero. */
   days: Schema.Array(BotDay),
-  /** The 30 days' Events dropped, by reason. */
+  /** The Events dropped over those days, by reason. */
   totals: BotCounts
 })
 export type BotTally = typeof BotTally.Type

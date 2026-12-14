@@ -12,9 +12,9 @@ export default Effect.gen(function*() {
 })
 
 const cleanUp = (sql: SqlClient.SqlClient) => Effect.gen(function*() {
-  // A browser Event (it has a `$url`) with neither a browser nor an OS came with no user agent.
-  // Server-sent Events have no `$url` and stay.
-  const fromBot = sql`properties ? '$url' AND NOT properties ? '$browser' AND NOT properties ? '$os'`
+  // A browser Event (its `$url` is a string) with neither a browser nor an OS came with no user
+  // agent. Server-sent Events have no `$url` (or a null one) and stay.
+  const fromBot = sql`jsonb_typeof(properties -> '$url') = 'string' AND NOT properties ? '$browser' AND NOT properties ? '$os'`
   // The Sessions they belong to, to delete or recompute once they are gone.
   yield* sql`
     CREATE TEMPORARY TABLE bot_session ON COMMIT DROP AS

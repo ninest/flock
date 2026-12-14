@@ -2,11 +2,17 @@
 // Environment, UTC day and reason. Only the count is kept: Bot Events are never stored. Which
 // requests are Bots is decided by `botReason` in ingest-rules.ts.
 import { PgClient } from "@effect/sql-pg"
-import { BOT_REASONS, type BotCounts, type BotReason, type BotTally, type EnvironmentId } from "@flock/shared"
-import { Context, DateTime, Effect, Layer } from "effect"
+import { BOT_REASONS, BOT_TALLY_DAYS, type BotCounts, BotReason, type BotTally, type EnvironmentId } from "@flock/shared"
+import { Context, DateTime, Effect, Layer, Schema } from "effect"
 
-/** The tally covers this many UTC days, today included. */
-export const BOT_TALLY_DAYS = 30
+/** Events dropped now as Bots, for one reason, from one Environment. */
+export interface DroppedBots {
+  readonly environmentId: EnvironmentId
+  readonly reason: BotReason
+  readonly events: number
+}
+
+const isBotReason = Schema.is(BotReason)
 
 const noBots = (): Record<BotReason, number> =>
   Object.fromEntries(BOT_REASONS.map((reason) => [reason, 0])) as Record<BotReason, number>
@@ -16,8 +22,8 @@ const utcDate = (at: DateTime.Utc) => DateTime.formatIsoDateUtc(at)
 
 export class Bots extends Context.Service<Bots, {
   /** Adds `events` dropped now, for this reason, to the Environment's tally for today (UTC). */
-  readonly tallyDropped: (input: { readonly environmentId: string; readonly reason: BotReason; readonly events: number }) => Effect.Effect<void>
-  /** The Environment's tally over the last 30 UTC days. No access check: callers make it. */
+  readonly tallyDropped: (input: DroppedBots) => Effect.Effect<void>
+  /** The Environment's tally over the last `BOT_TALLY_DAYS` UTC days. No access check: callers make it. */
   readonly tally: (environmentId: EnvironmentId) => Effect.Effect<BotTally>
 }>()("flock/Bots") {
   static readonly layer = Layer.effect(
@@ -25,7 +31,7 @@ export class Bots extends Context.Service<Bots, {
     Effect.gen(function*() {
       const sql = yield* PgClient.PgClient
 
-      const tallyDropped = Effect.fn("Bots.tallyDropped")(function*(input: { readonly environmentId: string; readonly reason: BotReason; readonly events: number }) {
+      const tallyDropped = Effect.fn("Bots.tallyDropped")(function*(input: DroppedBots) {
         if (input.events <= 0) return
         const day = utcDate(yield* DateTime.now)
         yield* sql`
@@ -45,9 +51,9 @@ export class Bots extends Context.Service<Bots, {
         const totals = noBots()
         for (const { day, events, reason } of rows) {
           // A reason this release doesn't know (written by a newer one) is left out.
-          if (!(BOT_REASONS as ReadonlyArray<string>).includes(reason)) continue
-          byDate.get(day)![reason as BotReason] += events
-          totals[reason as BotReason] += events
+          if (!isBotReason(reason)) continue
+          byDate.get(day)![reason] += events
+          totals[reason] += events
         }
         return {
           days: dates.map((date) => ({ date, reasons: byDate.get(date)! as BotCounts })),

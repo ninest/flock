@@ -1,10 +1,10 @@
-// Hosting providers' networks, by owner (ASN, as DB-IP's IP to ASN Lite names them). A web page
-// sent from one is a Bot (ADR 0009): people browse from home, mobile and office networks, while
+// Datacenter networks: hosting providers' networks, by owner (ASN, as DB-IP's IP to ASN Lite
+// names them). A web page sent from one is a Bot (ADR 0009): people browse from home, mobile and office networks, while
 // headless browsers faking a normal Chrome or Safari user agent run on cloud servers.
 // Cloudflare (13335, WARP) and Apple (714, 6185: iCloud Private Relay) are deliberately left off,
 // so privacy-minded people still count. Akamai's CDN networks also carry Private Relay, so of
 // Akamai's only Linode's cloud network is listed.
-export const HOSTING_NETWORKS: ReadonlySet<number> = new Set([
+export const DATACENTER_NETWORKS: ReadonlySet<number> = new Set([
   16509, 14618, 8987, // Amazon Web Services
   396982, 15169, 19527, // Google Cloud, and Google's main network (Googlebot renders JavaScript)
   8075, // Microsoft Azure
@@ -33,5 +33,5 @@ export const HOSTING_NETWORKS: ReadonlySet<number> = new Set([
   396986 // ByteDance (Bytespider)
 ])
 
-/** Whether a network owner (ASN) is a hosting provider; an unknown owner never is. */
-export const isHostingNetwork = (asn: number | null) => asn !== null && HOSTING_NETWORKS.has(asn)
+/** Whether a network owner (ASN) runs a datacenter network; an unknown owner never does. */
+export const isDatacenterNetwork = (asn: number | null) => asn !== null && DATACENTER_NETWORKS.has(asn)

@@ -17,12 +17,12 @@ export const ServerConfig = Config.all({
   scriptFile: Config.String("FLOCK_SCRIPT_FILE").pipe(Config.withDefault(defaultScriptFile)),
   /**
    * A MaxMind-format GeoIP database. Defaults to the bundled DB-IP IP to Country Lite
-   * (`scripts/download-geoip.sh`); point it at a City database to get regions too.
+   * (`scripts/download-dbip.sh country`); point it at a City database to get regions too.
    */
   geoIpDatabase: Config.String("FLOCK_GEOIP_DB").pipe(Config.withDefault(defaultGeoIpDatabase)),
   /**
-   * A MaxMind-format ASN database, used to drop web pages sent from hosting providers' networks
-   * as Bots. Defaults to the bundled DB-IP IP to ASN Lite (`scripts/download-asn.sh`).
+   * A MaxMind-format ASN database, used to drop web pages sent from datacenter networks as Bots.
+   * Defaults to the bundled DB-IP IP to ASN Lite (`scripts/download-dbip.sh asn`).
    */
   asnDatabase: Config.String("FLOCK_ASN_DB").pipe(Config.withDefault(defaultAsnDatabase)),
   /** The origin Members open Flock on; defaults to each request's own origin. */

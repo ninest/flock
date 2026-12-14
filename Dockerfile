@@ -23,14 +23,14 @@ RUN pnpm install --frozen-lockfile --prod --filter "@flock/server..."
 # The bundled GeoIP database: DB-IP IP to Country Lite (CC BY 4.0), about 8 MB.
 FROM node:24-alpine AS geoip
 WORKDIR /app
-COPY scripts/download-geoip.sh scripts/
-RUN sh scripts/download-geoip.sh /app/geoip/dbip-country-lite.mmdb
+COPY scripts/download-dbip.sh scripts/
+RUN sh scripts/download-dbip.sh country /app/geoip/dbip-country-lite.mmdb
 
 # The bundled network-owner database: DB-IP IP to ASN Lite (CC BY 4.0), about 5 MB compressed.
 FROM node:24-alpine AS asn
 WORKDIR /app
-COPY scripts/download-asn.sh scripts/
-RUN sh scripts/download-asn.sh /app/asn/dbip-asn-lite.mmdb
+COPY scripts/download-dbip.sh scripts/
+RUN sh scripts/download-dbip.sh asn /app/asn/dbip-asn-lite.mmdb
 
 FROM node:24-alpine
 LABEL org.opencontainers.image.source="https://github.com/ninest/flock" \

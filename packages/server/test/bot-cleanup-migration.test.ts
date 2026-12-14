@@ -94,6 +94,8 @@ layer(TestDatabase.layer)("Bot cleanup migration", (it) => {
       yield* insert("e1", "mixed", "$pageview", "10:20", { $url: "https://a.test/bot-exit", ...noUserAgent })
       // A server's Custom event: no `$url`, no user agent.
       yield* insert("e1", "server", "signup", "11:00", { plan: "pro" })
+      // A server's Custom event whose `$url` is null isn't from a web page either.
+      yield* insert("e1", "server", "invoiced", "11:00", { $url: null, plan: "pro" })
       // A browser or OS alone is enough to stay; "undefined" devices go, nothing else does.
       yield* insert("e1", "partial", "$pageview", "12:00", { $url: "https://a.test/os", $os: "Linux", $device: "undefined", $country: "US" })
       yield* insert("e1", "partial", "$pageview", "12:05", { $url: "https://a.test/browser", $browser: "curl", $device: "undefined" })
@@ -108,6 +110,7 @@ layer(TestDatabase.layer)("Bot cleanup migration", (it) => {
         { session: "partial", name: "$pageview", at: "12:00", properties: { $url: "https://a.test/os", $os: "Linux", $country: "US" } },
         { session: "partial", name: "$pageview", at: "12:05", properties: { $url: "https://a.test/browser", $browser: "curl" } },
         { session: "server", name: "signup", at: "11:00", properties: { plan: "pro" } },
+        { session: "server", name: "invoiced", at: "11:00", properties: { $url: null, plan: "pro" } },
         { session: "person", name: "$pageview", at: "13:00", properties: { $url: "https://b.test/", $browser: "Firefox", $os: "Linux", $referrer: "https://x.test/" } },
         { session: "person", name: "clicked", at: "13:10", properties: { $url: "https://b.test/", button: "buy", $browser: "Firefox", $os: "Linux", $device: "desktop" } }
       ])

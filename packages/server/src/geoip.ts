@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect"
-import { type CityResponse, Reader } from "mmdb-lib"
-import { readFile } from "node:fs/promises"
+import type { CityResponse } from "mmdb-lib"
+import { loadMmdb, unknownLookup } from "./mmdb.ts"
 
 export interface GeoLocation {
   /** ISO 3166-1 alpha-2 country code, or null when unknown. */
@@ -16,7 +16,7 @@ export class GeoIp extends Context.Service<GeoIp, {
   readonly lookup: (ip: string) => Effect.Effect<GeoLocation>
 }>()("flock/GeoIp") {
   /** Resolves every IP to an unknown location. */
-  static readonly layerUnknown = Layer.succeed(GeoIp, GeoIp.of({ lookup: () => Effect.succeed(unknown) }))
+  static readonly layerUnknown = Layer.succeed(GeoIp, GeoIp.of({ lookup: unknownLookup(unknown) }))
 
   /**
    * Reads a MaxMind-format database (`.mmdb`), such as the bundled DB-IP IP to Country Lite.
@@ -26,31 +26,16 @@ export class GeoIp extends Context.Service<GeoIp, {
   static readonly layerMmdb = (path: string) =>
     Layer.effect(
       GeoIp,
-      Effect.tryPromise(() => readFile(path)).pipe(
-        Effect.map((buffer) => {
-          const reader = new Reader<CityResponse>(buffer)
-          return GeoIp.of({
-            lookup: (ip) =>
-              Effect.sync(() => {
-                try {
-                  const record = reader.get(ip)
-                  return {
-                    country: record?.country?.iso_code ?? null,
-                    region: record?.subdivisions?.[0]?.names?.en ?? null
-                  }
-                } catch {
-                  return unknown // not an IP address
-                }
-              })
-          })
-        }),
-        Effect.tap(() => Effect.logInfo(`GeoIP database loaded from ${path}`)),
-        Effect.catch(() =>
-          Effect.logWarning(`No GeoIP database at ${path}; countries and regions will be unknown`).pipe(
-            Effect.as(GeoIp.of({ lookup: () => Effect.succeed(unknown) }))
-          )
-        )
-      )
+      loadMmdb<CityResponse, GeoLocation>({
+        path,
+        name: "GeoIP",
+        whenMissing: "countries and regions will be unknown",
+        unknown,
+        answer: (record) => ({
+          country: record.country?.iso_code ?? null,
+          region: record.subdivisions?.[0]?.names?.en ?? null
+        })
+      }).pipe(Effect.map((lookup) => GeoIp.of({ lookup })))
     )
 
   /** Test layer: looks IPs up in a fixed table of country codes (or countries with regions). */

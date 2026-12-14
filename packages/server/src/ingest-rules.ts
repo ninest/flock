@@ -99,21 +99,29 @@ export const originAllowed = (origin: string | undefined, allowedOrigins: Readon
 const BOT =
   /(?<!cu)bot\b|bot\/|crawl|spider|slurp|headless|phantomjs|puppeteer|playwright|selenium|webdriver|lighthouse|pagespeed|gtmetrix|pingdom|uptime|externalhit|embedly|preview|archiver|scraper/i
 
+/** No user agent at all, or only whitespace. */
+const isMissing = (userAgent: string | undefined) => userAgent === undefined || userAgent.trim() === ""
+
 /**
  * Known bots and headless browsers, by user agent. A missing or empty user agent isn't one here:
  * servers and native apps often send none. Only a web page with none is a Bot (see `botReason`).
  */
-export const isBot = (userAgent: string | undefined) => userAgent !== undefined && userAgent.trim() !== "" && BOT.test(userAgent)
+export const isBot = (userAgent: string | undefined) => !isMissing(userAgent) && BOT.test(userAgent ?? "")
 
-/** No user agent at all, or only whitespace. */
-const isMissing = (userAgent: string | undefined) => userAgent === undefined || userAgent.trim() === ""
+/**
+ * Whether a request comes from a web page: it has an `Origin` header, as every browser adds to a
+ * web page's cross-origin request. An empty Origin counts too: browsers never send one, so it is
+ * forged, and `originAllowed` judges it as a web page's (refused unless any origin is allowed).
+ * Servers and native apps send none.
+ */
+export const isFromWebPage = (origin: string | null | undefined) => origin !== undefined && origin !== null
 
 /** What Ingest knows about a request when it judges whether it is a Bot. */
 export interface BotSignals {
   readonly userAgent: string | undefined
-  /** The `Origin` header: present on requests from web pages, such as the browser script's. */
-  readonly origin: string | undefined
-  /** Whether the client IP belongs to a hosting provider's network (hosting-networks.ts). */
+  /** Whether the request comes from a web page (`isFromWebPage`), such as the browser script's. */
+  readonly fromWebPage: boolean
+  /** Whether the client IP belongs to a datacenter network (datacenter-networks.ts). */
   readonly datacenter: boolean
 }
 
@@ -123,9 +131,9 @@ export interface BotSignals {
  */
 export const botReason = (request: BotSignals): BotReason | undefined => {
   if (isBot(request.userAgent)) return "known_bot"
-  // Every browser sends a user agent, and a web page's request has an Origin; servers have neither.
-  if (request.origin !== undefined && isMissing(request.userAgent)) return "no_user_agent"
-  if (request.origin !== undefined && request.datacenter) return "datacenter"
+  // Every browser sends a user agent; servers needn't.
+  if (request.fromWebPage && isMissing(request.userAgent)) return "no_user_agent"
+  if (request.fromWebPage && request.datacenter) return "datacenter"
   return undefined
 }
 

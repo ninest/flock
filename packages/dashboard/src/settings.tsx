@@ -4,6 +4,8 @@
 // Annotations and who the Project is shared with; the controls they can't use are hidden.
 import {
   BOT_REASONS,
+  BOT_TALLY_DAYS,
+  type BotCounts,
   type BotReason,
   type Environment,
   type EnvironmentId,
@@ -273,22 +275,25 @@ const BOT_REASON_LABELS: Record<BotReason, string> = {
   datacenter: "Datacenter network"
 }
 
+/** Events dropped as Bots, whatever the reason. */
+const totalDropped = (counts: BotCounts) => BOT_REASONS.reduce((sum, reason) => sum + counts[reason], 0)
+
 /**
- * The Bot tally of one Environment (ADR 0009): Events dropped as Bots over the last 30 UTC days, in
+ * The Bot tally of one Environment (ADR 0009): Events dropped as Bots over the last `BOT_TALLY_DAYS` UTC days, in
  * total, by reason and per day, so a flood of Bot traffic stands out.
  */
 export const BotsFiltered = ({ environmentId, environmentName }: { environmentId: EnvironmentId; environmentName: string }) => {
   const { data, error } = usePoll(() => request((api) => api.bots.tally({ params: { environmentId } })), [environmentId], 60_000)
-  const total = data ? BOT_REASONS.reduce((sum, reason) => sum + data.totals[reason], 0) : 0
+  const total = data ? totalDropped(data.totals) : 0
   return (
-    <Section title="Bots filtered in the last 30 days" testId="bots-filtered">
+    <Section title={`Bots filtered in the last ${BOT_TALLY_DAYS} days`} testId="bots-filtered">
       <p className="dim">
         Crawlers, link previewers, automated browsers and other programs. Their Events are dropped when they arrive, never stored or counted in reports.
       </p>
       {!data
         ? error ? <Notice alert>Could not load the Bots filtered.</Notice> : <Notice>Loading…</Notice>
         : total === 0
-        ? <Notice>No Bots were filtered from {environmentName} in the last 30 days.</Notice>
+        ? <Notice>No Bots were filtered from {environmentName} in the last {BOT_TALLY_DAYS} days.</Notice>
         : (
           <>
             <p><strong>{formatCount(total)}</strong> Events dropped from {environmentName}</p>
@@ -305,7 +310,7 @@ export const BotsFiltered = ({ environmentId, environmentName }: { environmentId
               <Sparkline
                 width={300}
                 label="Bot Events dropped per day"
-                values={data.days.map(({ reasons }) => BOT_REASONS.reduce((sum, reason) => sum + reasons[reason], 0))}
+                values={data.days.map(({ reasons }) => totalDropped(reasons))}
               />
             </div>
           </>

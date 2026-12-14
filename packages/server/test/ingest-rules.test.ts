@@ -397,7 +397,7 @@ layer(Harness.layer({ networkOwners }))("Ingest datacenter networks", (it) => {
   const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
   const fromWebPage = (ip: string) => ({ "user-agent": chrome, origin: "https://example.com", "x-forwarded-for": ip })
 
-  it.effect("drops a web page's batch from a hosting provider's network and tallies it as datacenter", () =>
+  it.effect("drops a web page's batch from a datacenter network and tallies it as datacenter", () =>
     Effect.gen(function*() {
       const h = yield* Harness
       const { environments: [production] } = yield* h.createProject({})
@@ -421,13 +421,26 @@ layer(Harness.layer({ networkOwners }))("Ingest datacenter networks", (it) => {
       assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 0, datacenter: 0 })
     }))
 
-  it.effect("accepts a server's batch (no Origin) from a hosting provider's network", () =>
+  it.effect("accepts a server's batch (no Origin) from a datacenter network", () =>
     Effect.gen(function*() {
       const h = yield* Harness
       const { environments: [production] } = yield* h.createProject({})
       const { origin: _, ...fromServer } = fromWebPage("203.0.113.1")
       assert.strictEqual((yield* send(h, production!.key, [pageview(), customEvent("Signup")], fromServer)).body.accepted, 2)
       assert.strictEqual(yield* count(h, production!.id), 1)
+    }))
+  it.effect("treats a request with an empty Origin header as a web page, on an Environment that allows any origin", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      yield* h.client.environments.update({ params: { environmentId: production!.id }, payload: { allowedOrigins: ["*"] } })
+      const emptyOrigin = { ...fromWebPage("203.0.113.1"), origin: "" }
+      assert.strictEqual((yield* send(h, production!.key, [pageview()], emptyOrigin)).body.accepted, 0)
+      const { "user-agent": _, ...noUserAgent } = { ...fromWebPage("203.0.113.4"), origin: "" }
+      assert.strictEqual((yield* send(h, production!.key, [pageview()], noUserAgent)).body.accepted, 0)
+      assert.strictEqual(yield* count(h, production!.id), 0)
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 1, datacenter: 1 })
     }))
 })
 
