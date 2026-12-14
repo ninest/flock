@@ -75,6 +75,22 @@ layer(Harness.layer({ geoIp }))("Enrichment", (it) => {
       assert.deepStrictEqual(yield* h.breakdown(production!.id, "$browser", day), [{ value: null, count: 3 }])
     }))
 
+  it.effect("leaves out a device type it can't work out, so it shows as Unknown", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      yield* TestClock.setTime(Date.parse("2026-03-01T10:00:00Z"))
+
+      yield* h.ingest(production!.key, [pageview(), customEvent("signup")], { userAgent: "python-requests/2.31.0" })
+      yield* h.ingest(production!.key, [pageview()], { userAgent: CHROME_WINDOWS })
+
+      assert.deepStrictEqual(yield* h.breakdown(production!.id, "$device", day), [
+        { value: "desktop", count: 1 },
+        { value: null, count: 1 }
+      ])
+      assert.deepStrictEqual(yield* h.breakdown(production!.id, "$device", day, "signup"), [{ value: null, count: 1 }])
+    }))
+
   it.effect("ignores audience properties sent by the client", () =>
     Effect.gen(function*() {
       const h = yield* Harness

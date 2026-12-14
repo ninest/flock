@@ -168,7 +168,8 @@ layer(Harness.layer())("Ingest dedupe and timestamps", (it) => {
 })
 
 layer(Harness.layer())("Ingest origins", (it) => {
-  const fromOrigin = (h: H, key: string, origin: string) => send(h, key, [pageview()], { origin })
+  const browser = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
+  const fromOrigin = (h: H, key: string, origin: string) => send(h, key, [pageview()], { origin, "user-agent": browser })
 
   it.effect("production rejects localhost and private-network origins by default, and accepts public ones", () =>
     Effect.gen(function*() {
@@ -345,6 +346,27 @@ layer(Harness.layer())("Ingest bots", (it) => {
       const later = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
       assert.strictEqual(later.days[0]!.date, "2026-03-11")
       assert.deepStrictEqual(later.totals, { known_bot: 1, no_user_agent: 0, datacenter: 0 })
+    }))
+
+  it.effect("drops a web page's Events sent with no user agent, but accepts a server's", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const { environments: [production] } = yield* h.createProject({})
+      const page = { origin: "https://example.com" }
+
+      for (const headers of [page, { ...page, "user-agent": "" }, { ...page, "user-agent": "   " }]) {
+        const { body, status } = yield* send(h, production!.key, [pageview(), customEvent("Signup")], headers)
+        assert.strictEqual(status, 200, JSON.stringify(headers))
+        assert.strictEqual(body.accepted, 0, JSON.stringify(headers))
+      }
+      assert.strictEqual(yield* count(h, production!.id), 0)
+      const tally = yield* h.client.bots.tally({ params: { environmentId: production!.id } })
+      assert.deepStrictEqual(tally.totals, { known_bot: 0, no_user_agent: 6, datacenter: 0 })
+
+      // Servers and native apps send no Origin, and often no user agent.
+      assert.strictEqual((yield* send(h, production!.key, [pageview()])).body.accepted, 1)
+      assert.strictEqual((yield* send(h, production!.key, [pageview()], { "user-agent": "" })).body.accepted, 1)
+      assert.strictEqual(yield* count(h, production!.id), 2)
     }))
 
   it.effect("a Project viewer reads the Bot tally, and someone outside the Project can't", () =>

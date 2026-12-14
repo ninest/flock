@@ -87,4 +87,4 @@ Errors refuse the whole batch:
 - `400` with a JSON problem-details body (`{"title":"Bad Request","status":400,"detail":"Request validation failed","errors":[…],…}`) when the body isn't a batch at all: not JSON, or `key` or `events` missing
 - `415` with a plain-text message for any other content type, such as `curl -d`'s default `application/x-www-form-urlencoded` (so always pass the `content-type` header)
 
-Requests without an `Origin` header are accepted, so don't add one. Requests whose User-Agent looks like a bot or headless browser get `200` with nothing accepted and nothing stored; `curl` and ordinary HTTP libraries are fine.
+Requests without an `Origin` header are accepted, with or without a User-Agent, so don't add one: a request with an `Origin` but no User-Agent is treated as a Bot. Requests whose User-Agent looks like a bot or headless browser get `200` with nothing accepted and nothing stored; `curl` and ordinary HTTP libraries are fine.

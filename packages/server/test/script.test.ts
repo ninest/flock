@@ -22,7 +22,11 @@ layer(Harness.layer())("Browser script", (it) => {
       const response = yield* Effect.promise(() =>
         h.fetch("/api/ingest", {
           method: "POST",
-          headers: { "content-type": "text/plain;charset=UTF-8", origin: "https://blog.example.com" },
+          headers: {
+            "content-type": "text/plain;charset=UTF-8",
+            origin: "https://blog.example.com",
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+          },
           body: JSON.stringify({ key: production!.key, events: [pageview()] })
         })
       )

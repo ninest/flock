@@ -66,13 +66,16 @@ export class Enrichment extends Context.Service<Enrichment, {
 const withoutNulls = (record: Record<string, string | null | undefined>) =>
   Object.fromEntries(Object.entries(record).filter(([, value]) => value != null && value !== ""))
 
-/** Browser, OS and device type (`desktop`, `mobile`, `tablet`, `tv`) from a User-Agent header. */
+/**
+ * Browser, OS and device type (`desktop`, `mobile`, `tablet`, `tv`) from a User-Agent header, each
+ * empty when unknown. (`getPlatformType(true)` would give the string "undefined" for an unknown type.)
+ */
 const parseUserAgent = (userAgent: string) => {
   const parser = Bowser.getParser(userAgent)
   return {
     $browser: parser.getBrowserName(),
     $os: parser.getOSName(),
-    $device: parser.getPlatformType(true)
+    $device: parser.getPlatformType()
   }
 }
 

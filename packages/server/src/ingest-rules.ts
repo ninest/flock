@@ -99,8 +99,14 @@ export const originAllowed = (origin: string | undefined, allowedOrigins: Readon
 const BOT =
   /(?<!cu)bot\b|bot\/|crawl|spider|slurp|headless|phantomjs|puppeteer|playwright|selenium|webdriver|lighthouse|pagespeed|gtmetrix|pingdom|uptime|externalhit|embedly|preview|archiver|scraper/i
 
-/** Known bots and headless browsers. A missing user agent (servers, native apps) is not a bot. */
+/**
+ * Known bots and headless browsers, by user agent. A missing or empty user agent isn't one here:
+ * servers and native apps often send none. Only a web page with none is a Bot (see `botReason`).
+ */
 export const isBot = (userAgent: string | undefined) => userAgent !== undefined && userAgent.trim() !== "" && BOT.test(userAgent)
+
+/** No user agent at all, or only whitespace. */
+const isMissing = (userAgent: string | undefined) => userAgent === undefined || userAgent.trim() === ""
 
 /** What Ingest knows about a request when it judges whether it is a Bot. */
 export interface BotSignals {
@@ -115,6 +121,8 @@ export interface BotSignals {
  */
 export const botReason = (request: BotSignals): BotReason | undefined => {
   if (isBot(request.userAgent)) return "known_bot"
+  // Every browser sends a user agent, and a web page's request has an Origin; servers have neither.
+  if (request.origin !== undefined && isMissing(request.userAgent)) return "no_user_agent"
   return undefined
 }
 
