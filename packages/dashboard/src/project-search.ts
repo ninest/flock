@@ -14,6 +14,10 @@ import { EVENT_MEASURES, type EventMeasure, type Statistic, STATISTICS } from ".
 export const PROJECT_TABS = ["live", "events", "visitors", "forms"] as const
 export type ProjectTab = (typeof PROJECT_TABS)[number]
 
+/** A Form page's tabs after Submissions (the default, kept out of the URL). */
+export const FORM_TABS = ["fields", "settings"] as const
+export type FormTab = (typeof FORM_TABS)[number]
+
 /** `?env=dev&tab=events&event=signup&measure=visitors&number=price&stat=median&q=user_&period=custom&from=…&to=…&filters=[…]`. */
 export interface ProjectSearch {
   /** The Environment's name; `production` when absent. */
@@ -31,6 +35,8 @@ export interface ProjectSearch {
   readonly live?: string | undefined
   /** The Form open on the Forms tab, by URL name. */
   readonly form?: string | undefined
+  /** The open Form's tab; its Submissions when absent. */
+  readonly formTab?: FormTab | undefined
   /** The start of an identified Visitor ID searched for on the Visitors tab. */
   readonly q?: string | undefined
   readonly period?: ReportRangeQuery["period"]
@@ -62,6 +68,7 @@ export const validateProjectSearch = (search: Record<string, unknown>): ProjectS
   if (live !== undefined) result.live = live
   const form = text(search.form)
   if (form !== undefined) result.form = form
+  if (form !== undefined && FORM_TABS.includes(search.formTab as FormTab)) result.formTab = search.formTab as FormTab
   const q = text(search.q)
   if (q !== undefined) result.q = q
   const period = decode(ReportPeriod, search.period)

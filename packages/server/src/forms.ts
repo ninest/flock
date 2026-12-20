@@ -3,6 +3,7 @@
 import { PgClient } from "@effect/sql-pg"
 import {
   type FieldChanges,
+  type FieldType,
   type Form,
   type FormChanges,
   type FormField,
@@ -71,6 +72,23 @@ const checkFields = (fields: NewForm["fields"]): Effect.Effect<Array<FormField>,
     }
     return checked
   })
+
+/**
+ * A field's max length after a change: what the owner gave, else the current one while the type
+ * stays, else the new type's default (null for types without one).
+ */
+const nextMaxLength = (field: FormField, type: FieldType, given: number | undefined): Effect.Effect<number | null, FormInvalid> => {
+  if (!hasMaxLength(type)) {
+    return given === undefined
+      ? Effect.succeed(null)
+      : Effect.fail(new FormInvalid({ field: field.name, message: `A ${type} field has no max length setting` }))
+  }
+  const { ceiling, default: fallback } = MAX_LENGTH[type]
+  const maxLength = given ?? (type === field.type && field.maxLength !== null ? field.maxLength : fallback)
+  return maxLength > ceiling
+    ? Effect.fail(new FormInvalid({ field: field.name, message: `A ${type} field's max length is at most ${ceiling}` }))
+    : Effect.succeed(maxLength)
+}
 
 /** A field the Form has and hasn't removed. */
 const currentField = (form: Form, name: string): Effect.Effect<FormField, FormInvalid> => {
@@ -200,11 +218,13 @@ export class Forms extends Context.Service<Forms, {
       ) =>
         Effect.gen(function*() {
           yield* projects.ownProject(member, project)
+          // One change at a time per Form, so two owners' changes don't overwrite each other.
+          yield* sql`SELECT id FROM form WHERE project_id = ${project} AND name = ${name} FOR UPDATE`.pipe(Effect.orDie)
           const form = yield* byName(project, name)
           const fields = yield* change(form)
           yield* sql`UPDATE form SET fields = ${sql.json(fields)} WHERE id = ${form.id}`.pipe(Effect.orDie)
           return yield* byName(project, name)
-        })
+        }).pipe(sql.withTransaction, Effect.catchTag("SqlError", (error) => Effect.die(error)))
 
       /** The Form's fields with the one named `name` replaced by `field`. */
       const replaceField = (form: Form, name: string, field: FormField) =>
@@ -235,14 +255,24 @@ export class Forms extends Context.Service<Forms, {
         return yield* changeFields(member, project, name, (form) =>
           Effect.gen(function*() {
             const current = yield* currentField(form, fieldName)
-            if (changes.type !== undefined && changes.type !== current.type) {
-              return yield* new FormInvalid({
-                field: fieldName,
-                message: `A field's type can't change: remove "${fieldName}" and add a new field instead`
-              })
+            const newName = changes.name ?? current.name
+            if (newName !== current.name && form.fields.some((field) => field.name === newName)) {
+              return yield* new FormInvalid({ field: fieldName, message: `The Form already has or had a field "${newName}"` })
+            }
+            const type = changes.type ?? current.type
+            const maxLength = yield* nextMaxLength(current, type, changes.maxLength)
+            if (newName !== current.name) {
+              // The values move with the field, in every Environment, so its history follows it.
+              yield* sql`
+                UPDATE submission
+                SET "values" = ("values" - ${current.name}) || jsonb_build_object(${newName}::text, "values" -> ${current.name})
+                WHERE form_id = ${form.id} AND "values" ? ${current.name}`.pipe(Effect.orDie)
             }
             return replaceField(form, fieldName, {
               ...current,
+              name: newName,
+              type,
+              maxLength,
               required: changes.required ?? current.required,
               private: changes.private ?? current.private
             })

@@ -1,5 +1,6 @@
-// Copy-paste snippets for sending a Form's Submissions: a plain HTML <form> (no JavaScript) and
-// flock.submit from the browser script. Field names are URL-name safe, so they need no escaping.
+// Snippets for sending a Form's Submissions, for the Project guide: a plain HTML <form> (no
+// JavaScript) and example values for flock.submit from the browser script. Field names are
+// URL-name safe, so they need no escaping.
 import { currentFields, type FieldType, type Form, type FormField, HONEYPOT_FIELD } from "./forms.ts"
 
 type FormShape = Pick<Form, "name" | "fields">
@@ -36,14 +37,6 @@ export const htmlSnippet = (form: FormShape, { origin, key }: { origin: string; 
     `  <div hidden aria-hidden="true"><input type="text" name="${HONEYPOT_FIELD}" tabindex="-1" autocomplete="off"></div>`,
     `  <button type="submit">Send</button>`,
     `</form>`
-  ].join("\n")
-
-/** A `flock.submit` call with every current field, for a page that already loads the browser script. */
-export const scriptSnippet = (form: FormShape) =>
-  [
-    `flock.submit("${form.name}", { ${currentFields(form.fields).map((f) => f.name).join(", ")} })`,
-    `  .then(() => { /* sent */ })`,
-    `  .catch((error) => { /* error.code and error.field say what to fix */ })`
   ].join("\n")
 
 const EXAMPLE: Readonly<Record<FieldType, unknown>> = {
