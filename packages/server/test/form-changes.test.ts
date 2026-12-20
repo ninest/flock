@@ -152,6 +152,7 @@ layer(Harness.layer())("Changing Forms", (it) => {
       yield* at("2026-03-01T10:00:00Z")
       yield* accepted(production!.key, { email: "ada@example.com", reason: "news" })
       yield* accepted(dev!.key, { email: "dev@example.com", reason: "testing" })
+      yield* at("2026-03-01T10:01:00Z")
       yield* accepted(production!.key, { email: "bob@example.com" })
       yield* h.client.forms.removeField({ params: field("old") })
 
