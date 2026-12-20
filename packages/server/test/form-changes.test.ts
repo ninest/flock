@@ -143,24 +143,81 @@ layer(Harness.layer())("Changing Forms", (it) => {
       assert.deepStrictEqual(yield* publicValues(key), [{ reason: "curious" }, { email: "ada@example.com", reason: "news" }])
     }))
 
-  it.effect("a field's type can't change, and a removed field can't be changed", () =>
+  it.effect("renaming a field moves its values in every Environment, and sites must send the new name", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* projectWithForm({ environments: ["dev"], fields: [...subscriberFields, { name: "old", type: "text" }] })
+      const field = (fieldName: string) => ({ projectId: project.id, formName: "subscribers", fieldName })
+      const [production, dev] = project.environments
+      yield* at("2026-03-01T10:00:00Z")
+      yield* accepted(production!.key, { email: "ada@example.com", reason: "news" })
+      yield* accepted(dev!.key, { email: "dev@example.com", reason: "testing" })
+      yield* accepted(production!.key, { email: "bob@example.com" })
+      yield* h.client.forms.removeField({ params: field("old") })
+
+      const form = yield* h.client.forms.updateField({ params: field("reason"), payload: { name: "why" } })
+      assert.deepStrictEqual(form.fields.map((f) => [f.name, f.type, f.maxLength]), [["email", "email", null], ["why", "text", 200], ["old", "text", 200]])
+      assert.deepStrictEqual(yield* memberValues(project), [{ email: "bob@example.com" }, { email: "ada@example.com", why: "news" }])
+      const devList = yield* h.client.forms.submissions({ params: { environmentId: dev!.id, formName: "subscribers" }, query: {} })
+      assert.deepStrictEqual(devList.submissions.map((s) => s.values), [{ email: "dev@example.com", why: "testing" }])
+
+      const oldName = yield* submit(production!.key, { values: { email: "cy@example.com", reason: "late" } })
+      assert.deepStrictEqual([oldName.status, oldName.body.code, oldName.body.field], [400, "unknown_field", "reason"])
+      yield* accepted(production!.key, { email: "cy@example.com", why: "early" })
+
+      for (const taken of ["email", "old"]) {
+        const refused = yield* h.client.forms.updateField({ params: field("why"), payload: { name: taken } }).pipe(Effect.flip)
+        assert.deepStrictEqual([refused._tag, (refused as { field?: string }).field], ["FormInvalid", "why"])
+      }
+      const missing = yield* h.client.forms.updateField({ params: field("reason"), payload: { required: true } }).pipe(Effect.flip)
+      assert.strictEqual(missing._tag, "FormInvalid")
+    }))
+
+  it.effect("changing a field's type checks new Submissions against it and keeps old values as they were sent", () =>
+    Effect.gen(function*() {
+      const h = yield* Harness
+      const project = yield* projectWithForm({ visibility: "public" })
+      const key = keyOf(project)
+      const field = (fieldName: string) => ({ projectId: project.id, formName: "subscribers", fieldName })
+      yield* at("2026-03-01T10:00:00Z")
+      yield* accepted(key, { email: "ada@example.com", reason: "7" })
+
+      const numbered = yield* h.client.forms.updateField({ params: field("reason"), payload: { type: "number" } })
+      assert.deepStrictEqual(numbered.fields.map((f) => [f.name, f.type, f.maxLength]), [["email", "email", null], ["reason", "number", null]])
+      const text = yield* submit(key, { values: { email: "bob@example.com", reason: "8" } })
+      assert.deepStrictEqual([text.status, text.body.code, text.body.field], [400, "wrong_type", "reason"])
+      yield* at("2026-03-01T10:05:00Z")
+      yield* accepted(key, { email: "bob@example.com", reason: 8 })
+      assert.deepStrictEqual(yield* memberValues(project), [{ email: "bob@example.com", reason: 8 }, { email: "ada@example.com", reason: "7" }])
+      assert.deepStrictEqual(yield* publicValues(key), [{ email: "bob@example.com", reason: 8 }, { email: "ada@example.com", reason: "7" }])
+
+      const noLength = yield* h.client.forms.updateField({ params: field("reason"), payload: { maxLength: 10 } }).pipe(Effect.flip)
+      assert.strictEqual(noLength._tag, "FormInvalid")
+      const long = yield* h.client.forms.updateField({ params: field("reason"), payload: { type: "long_text" } })
+      assert.deepStrictEqual(long.fields[1]!.maxLength, 5_000)
+      const shorter = yield* h.client.forms.updateField({ params: field("reason"), payload: { maxLength: 5 } })
+      assert.deepStrictEqual([shorter.fields[1]!.type, shorter.fields[1]!.maxLength], ["long_text", 5])
+      const tooLong = yield* submit(key, { values: { email: "cy@example.com", reason: "longer" } })
+      assert.deepStrictEqual([tooLong.status, tooLong.body.code], [400, "too_long"])
+      const overCeiling = yield* h.client.forms.updateField({ params: field("reason"), payload: { type: "text", maxLength: 1_001 } }).pipe(Effect.flip)
+      assert.strictEqual(overCeiling._tag, "FormInvalid")
+      const unchanged = yield* h.client.forms.get({ params: { projectId: project.id, formName: "subscribers" } })
+      assert.deepStrictEqual([unchanged.fields[1]!.type, unchanged.fields[1]!.maxLength], ["long_text", 5])
+    }))
+
+  it.effect("a removed field can't be changed or removed again", () =>
     Effect.gen(function*() {
       const h = yield* Harness
       const project = yield* projectWithForm()
       const field = (fieldName: string) => ({ projectId: project.id, formName: "subscribers", fieldName })
 
-      const retyped = yield* h.client.forms.updateField({ params: field("reason"), payload: { type: "long_text" } }).pipe(Effect.flip)
-      assert.deepStrictEqual([retyped._tag, (retyped as { field?: string }).field], ["FormInvalid", "reason"])
-      const sameType = yield* h.client.forms.updateField({ params: field("reason"), payload: { type: "text", required: true } })
-      assert.deepStrictEqual(sameType.fields.map((f) => [f.name, f.type, f.required]), [["email", "email", true], ["reason", "text", true]])
-
       yield* h.client.forms.removeField({ params: field("reason") })
-      const changedRemoved = yield* h.client.forms.updateField({ params: field("reason"), payload: { required: false } }).pipe(Effect.flip)
+      const changedRemoved = yield* h.client.forms.updateField({ params: field("reason"), payload: { required: true } }).pipe(Effect.flip)
       assert.deepStrictEqual([changedRemoved._tag, (changedRemoved as { field?: string }).field], ["FormInvalid", "reason"])
       const removedTwice = yield* h.client.forms.removeField({ params: field("reason") }).pipe(Effect.flip)
       assert.strictEqual(removedTwice._tag, "FormInvalid")
       const form = yield* h.client.forms.get({ params: { projectId: project.id, formName: "subscribers" } })
-      assert.deepStrictEqual(form.fields.map((f) => [f.name, f.type, f.required, f.removed]), [["email", "email", true, false], ["reason", "text", true, true]])
+      assert.deepStrictEqual(form.fields.map((f) => [f.name, f.type, f.required, f.removed]), [["email", "email", true, false], ["reason", "text", false, true]])
     }))
 
   it.effect("an owner renames a Form's label, but its URL name can't change", () =>
@@ -222,10 +279,11 @@ layer(Harness.layer())("Changing Forms", (it) => {
         yield* viewer.client.forms.removeField({ params: field }).pipe(Effect.flip),
         yield* viewer.client.forms.updateField({ params: field, payload: { required: true } }).pipe(Effect.flip),
         yield* viewer.client.forms.updateField({ params: field, payload: { private: true } }).pipe(Effect.flip),
+        yield* viewer.client.forms.updateField({ params: field, payload: { name: "why", type: "number" } }).pipe(Effect.flip),
         yield* viewer.client.forms.update({ params, payload: { label: "Mine" } }).pipe(Effect.flip),
         yield* viewer.client.forms.delete({ params }).pipe(Effect.flip)
       ]
-      assert.deepStrictEqual(refusals.map((e) => e._tag), Array(6).fill("ProjectOwnerRequired"))
+      assert.deepStrictEqual(refusals.map((e) => e._tag), Array(7).fill("ProjectOwnerRequired"))
       const form = yield* h.client.forms.get({ params })
       assert.deepStrictEqual(
         [form.label, form.fields.map((f) => [f.name, f.required, f.private, f.removed])],

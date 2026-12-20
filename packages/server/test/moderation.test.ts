@@ -201,7 +201,7 @@ layer(Harness.layer())("Moderation", (it) => {
       const first = yield* send(prod.key, { message: "One" })
       const second = yield* send(prod.key, { message: "Two" })
       yield* send(prod.key, { message: "Three" })
-      yield* send(prod.key, { message: "Private" }, "feedback")
+      const privateOne = yield* send(prod.key, { message: "Private" }, "feedback")
       yield* send(dev.key, { message: "Dev" })
       const comments = { environmentId: prod.id, formName: "comments" }
       yield* h.client.forms.moderate({ params: comments, payload: { action: "approve", ids: [first] } })
@@ -212,6 +212,11 @@ layer(Harness.layer())("Moderation", (it) => {
 
       yield* h.client.forms.moderate({ params: comments, payload: { action: "delete", ids: [first] } })
       assert.deepStrictEqual((yield* h.client.forms.submissionCounts({ params: { environmentId: prod.id } })).comments, 2)
+
+      // A private Form has no Moderation, but its Submissions can still be deleted.
+      const deleted = yield* h.client.forms.moderate({ params: { environmentId: prod.id, formName: "feedback" }, payload: { action: "delete", ids: [privateOne] } })
+      assert.deepStrictEqual(deleted, { changed: 1 })
+      assert.strictEqual((yield* h.client.forms.submissionCounts({ params: { environmentId: prod.id } })).feedback, 0)
     }))
 
   it.effect("a viewer sees statuses, Submission and pending counts but can't moderate or change Moderation", () =>

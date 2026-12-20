@@ -85,11 +85,32 @@ export const FormField = Schema.Struct({
   private: Schema.Boolean,
   /**
    * Removed by an owner: new Submissions can't have it and the read API never shows it, but the
-   * values already sent stay, and Members still see them. Its name can't be used again.
+   * values already sent stay, and Members still see them. Its name can't be used again, by a new
+   * field or a renamed one.
    */
   removed: Schema.Boolean
 })
 export type FormField = typeof FormField.Type
+
+/**
+ * Whether a kept value is of the field's current type. A value sent before the field's type
+ * changed may not be (ADR 0010); it is still kept, and shown as it was sent.
+ */
+export const fitsType = (type: FieldType, value: unknown): boolean => {
+  switch (type) {
+    case "text":
+    case "long_text":
+    case "email":
+    case "url":
+      return typeof value === "string"
+    case "number":
+      return typeof value === "number"
+    case "checkbox":
+      return typeof value === "boolean"
+    case "json":
+      return true
+  }
+}
 
 /** The fields Submissions are sent with now: all but the removed ones. */
 export const currentFields = (fields: ReadonlyArray<FormField>): ReadonlyArray<FormField> => fields.filter((field) => !field.removed)
@@ -163,14 +184,22 @@ export const FormChanges = Schema.Struct({
 export type FormChanges = typeof FormChanges.Type
 
 /**
- * What an owner changes on one field; settings left out stay as they are. Its name and type never
- * change: a different `type` is refused (FormInvalid), so remove the field and add a new one.
+ * What an owner changes on one field; settings left out stay as they are. A field's settings only
+ * decide what new Submissions may send: Submissions already kept keep the values they were sent
+ * with (ADR 0010). Renaming moves the field's values in every Submission to the new name.
  */
 export const FieldChanges = Schema.Struct({
+  /** A name the Form doesn't have and never had (removed fields keep theirs). Sites must send the new name. */
+  name: Schema.optional(FieldName),
+  /** Older Submissions keep their values as sent, even ones that don't fit the new type. */
+  type: Schema.optional(FieldType),
   required: Schema.optional(Schema.Boolean),
   private: Schema.optional(Schema.Boolean),
-  /** Only the field's current type is accepted. */
-  type: Schema.optional(FieldType)
+  /**
+   * Only for `text` and `long_text`, up to the type's ceiling. Left out when the type changes to
+   * one of those, the field takes that type's default.
+   */
+  maxLength: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)))
 })
 export type FieldChanges = typeof FieldChanges.Type
 
@@ -368,7 +397,7 @@ export class FormsGroup extends HttpApiGroup.make("forms")
       success: Form,
       error: [ProjectNotFound, ProjectOwnerRequired, FormNotFound, FormInvalid]
     }),
-    /** Owners only. */
+    /** Owners only. Renaming moves the field's values in every Environment's Submissions. */
     HttpApiEndpoint.patch("updateField", "/projects/:projectId/forms/:formName/fields/:fieldName", {
       params: { projectId: ProjectId, formName: Schema.String, fieldName: Schema.String },
       payload: FieldChanges,
@@ -401,7 +430,7 @@ export class FormsGroup extends HttpApiGroup.make("forms")
     }),
     /**
      * Owners only. Approves, hides, unhides or deletes the given Submissions of a Form in one
-     * Environment. `changed` counts those the action applied to; unknown IDs are ignored.
+     * Environment. Any Form's Submissions can be deleted; the other actions matter on public Forms. `changed` counts those the action applied to; unknown IDs are ignored.
      */
     HttpApiEndpoint.post("moderate", "/environments/:environmentId/forms/:formName/submissions/moderate", {
       params: { environmentId: EnvironmentId, formName: Schema.String },

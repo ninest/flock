@@ -1,6 +1,6 @@
 import type { Form } from "./forms.ts"
 import { describe, expect, it } from "vitest"
-import { htmlSnippet, scriptSnippet } from "./form-snippets.ts"
+import { htmlSnippet } from "./form-snippets.ts"
 
 const field = (
   name: string,
@@ -41,17 +41,5 @@ describe("htmlSnippet", () => {
 const withRemoved = { name: "subscribers", fields: [field("email", "email", true), field("old", "text", true, 200, true)] }
 
 describe("removed fields", () => {
-  it("are left out of both snippets", () => {
-    expect(htmlSnippet(withRemoved, site)).not.toContain(`name="old"`)
-    expect(scriptSnippet(withRemoved)).toBe(`flock.submit("subscribers", { email })
-  .then(() => { /* sent */ })
-  .catch((error) => { /* error.code and error.field say what to fix */ })`)
-  })
-})
-
-describe("scriptSnippet", () => {
-  it("calls flock.submit with every field and handles the field-naming error", () =>
-    expect(scriptSnippet(subscribers)).toBe(`flock.submit("subscribers", { email, reason, rating, agree })
-  .then(() => { /* sent */ })
-  .catch((error) => { /* error.code and error.field say what to fix */ })`))
+  it("are left out", () => expect(htmlSnippet(withRemoved, site)).not.toContain(`name="old"`))
 })

@@ -141,11 +141,11 @@ _Avoid_: Event, marker, milestone
 ## Forms
 
 **Form**:
-A named set of fields on a Project that sites send data to, such as `subscribers`, `comments` or `guestbook`. Each field has a declared type, and data that doesn't fit is turned away.
+A named set of fields on a Project that sites send data to, such as `subscribers`, `comments` or `guestbook`. Each field has a declared type, and data that doesn't fit is turned away. Changing a field only changes what is accepted from then on: Submissions keep the values they were sent with (ADR 0010).
 _Avoid_: Collection, survey, "form" for the HTML element on the site
 
 **Submission**:
-One set of values someone sent to a Form, kept in the Environment it was sent to. It is not an Event and never counts in reports, though it may link to the Visitor and Session that sent it. Members can hide or delete it but never edit it.
+One set of values someone sent to a Form, kept in the Environment it was sent to. It is not an Event and never counts in reports, though it may link to the Visitor and Session that sent it. Project owners can delete it, or hide it on a public Form, but nobody edits its values. Renaming a field moves its values to the new name.
 _Avoid_: Entry, response, record
 
 **Form visibility**:

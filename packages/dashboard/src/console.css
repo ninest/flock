@@ -60,10 +60,12 @@ label.field > input, label.field > select, label.field > textarea { color: var(-
 .topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 24px; height: var(--top); padding: 0 var(--gutter); background: var(--bg); border-bottom: 1px solid var(--line); }
 .topbar-start { display: flex; align-items: center; gap: 4px; min-width: 0; margin-left: -12px; }
 .topbar-end { display: flex; align-items: center; gap: 12px; margin-left: auto; flex: none; }
-.tabs { display: flex; gap: 4px; }
-.tabs a { padding: 8px 14px; border-radius: 8px; color: var(--muted); font-weight: 500; white-space: nowrap; }
-.tabs a:hover { color: var(--ink); }
-.tabs a[aria-current="page"] { background: var(--raised); color: var(--ink); }
+.tabs, .subtabs { display: flex; gap: 4px; }
+.tabs a, .subtabs a { padding: 8px 14px; border-radius: 8px; color: var(--muted); font-weight: 500; white-space: nowrap; }
+.tabs a:hover, .subtabs a:hover { color: var(--ink); }
+.tabs a[aria-current="page"], .subtabs a[aria-current="page"] { background: var(--raised); color: var(--ink); }
+/* Tabs within a page, such as a Form's: they stay in place on a phone, unlike the report tabs. */
+.subtabs { margin: 8px 0 16px; overflow-x: auto; }
 .tabs em { font: 14px var(--mono); font-style: normal; margin-left: 8px; color: var(--good); }
 .tabs em.pending, .pending-count { color: var(--warn); }
 .pending-count { font-family: var(--mono); }

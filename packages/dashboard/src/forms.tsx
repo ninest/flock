@@ -1,30 +1,34 @@
-// The Forms tab: a Project's Forms, a new Form with its fields (owners), and one Form's
-// Submissions in the selected Environment, newest first (ADR 0006). Owners change a Form's
-// label and fields and delete it; a removed field's values still show on its Submissions.
-// Public Forms have Moderation: the list and the tab show how many Submissions await approval, and
-// owners approve, hide, unhide or delete Submissions, one at a time or several at once.
+// The Forms tab: a Project's Forms, a new Form with its fields (owners), and one Form's page with
+// tabs for its Submissions in the selected Environment (newest first, ADR 0006), its fields and its
+// settings. Owners change every part of a field; Submissions keep the values they were sent with
+// (ADR 0010). Owners delete Submissions of any Form. Public Forms also have Moderation: the list
+// and the tab show how many Submissions await approval, and owners approve, hide and unhide them.
 import {
   currentFields,
   type Environment,
+  type FieldChanges,
   type FieldType,
+  fitsType,
   type Form,
+  type FormChanges,
+  type FormField,
   hasMaxLength,
-  htmlSnippet,
   type ModerationAction,
   MAX_LENGTH,
   type NewFormField,
   type ProjectId,
-  scriptSnippet,
   type Submission,
   type SubmissionStatus
 } from "@flock/shared"
 import { Link, useNavigate } from "@tanstack/react-router"
+import { DateTime } from "effect"
 import { type FormEvent, useEffect, useState } from "react"
 import { request } from "./api.ts"
 import { countryName, formatCount } from "./format.ts"
-import { type ProjectSearch, sharedSearch } from "./project-search.ts"
+import { type FormTab, type ProjectSearch, sharedSearch } from "./project-search.ts"
 import { formatStart } from "./sessions.tsx"
-import { Notice, pending, Rows, useAction, useNow, wide } from "./ui.tsx"
+import { copy } from "./setup-prompt.tsx"
+import { Dropdown, Notice, pending, Rows, useAction, useNow, wide } from "./ui.tsx"
 import { usePoll } from "./use-poll.ts"
 
 const FIELD_TYPES: ReadonlyArray<{ value: FieldType; label: string }> = [
@@ -67,7 +71,7 @@ export const Forms = ({ projectId, environment, search, timeZone, isOwner }: {
     return (
       <div className="page">
         <p><Link to="/projects/$projectId" params={{ projectId }} search={{ ...back, tab: "forms" }}>← Forms</Link></p>
-        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} back={back} isOwner={isOwner} onChanged={reload} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
+        {open ? <FormPage projectId={projectId} form={open} environment={environment} timeZone={timeZone} back={back} tab={search.formTab} isOwner={isOwner} onChanged={reload} /> : forms ? <Notice alert>No Form named {search.form}.</Notice> : pending(error, "the Form")}
       </div>
     )
   }
@@ -108,17 +112,19 @@ interface DraftField {
   readonly name: string
   readonly type: FieldType
   readonly required: boolean
+  readonly private: boolean
   /** Empty: the type's default. */
   readonly maxLength: string
 }
 
 let nextKey = 0
-const blankField = (): DraftField => ({ key: nextKey++, name: "", type: "text", required: false, maxLength: "" })
+const blankField = (): DraftField => ({ key: nextKey++, name: "", type: "text", required: false, private: false, maxLength: "" })
 
 const toNewField = (draft: DraftField): NewFormField => ({
   name: draft.name.trim(),
   type: draft.type,
   required: draft.required,
+  ...(draft.private ? { private: true } : {}),
   ...(hasMaxLength(draft.type) && draft.maxLength !== "" ? { maxLength: Number(draft.maxLength) } : {})
 })
 
@@ -186,29 +192,27 @@ const NewFormEditor = ({ projectId, onDone }: { projectId: ProjectId; onDone: ()
   )
 }
 
-/** One Form: its fields, how to send to it, and its Submissions in the selected Environment. */
-const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onChanged }: {
+/** One Form, with a tab each for its Submissions in the selected Environment, its fields and its settings. */
+const FormPage = ({ projectId, form, environment, timeZone, back, tab, isOwner, onChanged }: {
   projectId: ProjectId
   form: Form
   environment: Environment
   timeZone: string
   back: ProjectSearch
+  tab: FormTab | undefined
   isOwner: boolean
   onChanged: () => void
 }) => {
   const action = useAction()
   const formName = form.name
-  const change = (call: Parameters<typeof request>[0]) =>
-    void action.run(async () => {
-      await request(call)
-      onChanged()
-    })
-  const isPublic = form.visibility === "public"
   const navigate = useNavigate()
   const rename = () => {
     const label = window.prompt("Form label (its URL name stays the same)", form.label)?.trim()
     if (label === undefined || label === "" || label === form.label) return
-    change((api) => api.forms.update({ params: { projectId, formName }, payload: { label } }))
+    void action.run(async () => {
+      await request((api) => api.forms.update({ params: { projectId, formName }, payload: { label } }))
+      onChanged()
+    })
   }
   const deleteForm = () => {
     if (!window.confirm(`Delete the Form "${form.label}" and all its Submissions in every Environment? This can't be undone.`)) return
@@ -218,177 +222,312 @@ const FormPage = ({ projectId, form, environment, timeZone, back, isOwner, onCha
       await navigate({ to: "/projects/$projectId", params: { projectId }, search: { ...back, tab: "forms" } })
     })
   }
-  const removeField = (fieldName: string) => {
-    if (!window.confirm(`Remove the field "${fieldName}"? New Submissions can't have it, but the values already sent stay visible here.`)) return
-    change((api) => api.forms.removeField({ params: { projectId, formName, fieldName } }))
-  }
+  const here = { ...back, tab: "forms" as const, form: form.name }
+  const tabLink = (to: FormTab | undefined, label: string) => (
+    <Link to="/projects/$projectId" params={{ projectId }} activeOptions={{ exact: true }} search={to === undefined ? here : { ...here, formTab: to }} aria-current={tab === to ? "page" : undefined}>
+      {label}
+    </Link>
+  )
   return (
-  <>
-    <div className="section-head">
-      <h1>{form.label}</h1>
-      {isOwner && (
-        <div className="actions">
-          <button type="button" className="link" disabled={action.busy} onClick={rename}>Rename</button>
-          <button type="button" className="link" disabled={action.busy} onClick={deleteForm}>Delete Form</button>
-        </div>
-      )}
-    </div>
-    <p className="dim">
-      Sites send Submissions to <code>{form.name}</code> with the <code>{environment.name}</code> key, from one of its allowed origins.
-    </p>
-    {environment.allowedOrigins.length === 0 && (
-      <p role="status" className="warning">
-        The <code>{environment.name}</code> Environment has no allowed origins, so this Form accepts no Submissions there.{" "}
-        Add your website's origin in <Link to="/projects/$projectId/settings" params={{ projectId }} search={environment.name === "production" ? {} : { env: environment.name }}>Project settings</Link>.
-      </p>
-    )}
-    <p>
-      {isOwner
-        ? (
-          <label>
-            Visibility{" "}
-            <select
-              value={form.visibility}
-              disabled={action.busy}
-              onChange={(e) => change((api) => api.forms.update({ params: { projectId, formName }, payload: { visibility: e.target.value as Form["visibility"] } }))}
-            >
-              <option value="private">Private: only Members read Submissions</option>
-              <option value="public">Public: anyone reads them through the read API</option>
-            </select>
-          </label>
-        )
-        : <>Visibility: {isPublic ? "public" : "private"}</>}
-    </p>
-    {isPublic && (
-      <p>
-        {isOwner
-          ? (
-            <label>
-              Moderation{" "}
-              <select
-                value={form.moderation}
-                disabled={action.busy}
-                onChange={(e) => change((api) => api.forms.update({ params: { projectId, formName }, payload: { moderation: e.target.value as Form["moderation"] } }))}
-              >
-                <option value="hold">Hold new Submissions until approved</option>
-                <option value="show">Show new Submissions immediately</option>
-              </select>
-            </label>
-          )
-          : <>Moderation: {form.moderation === "hold" ? "new Submissions are held until approved" : "new Submissions show immediately"}</>}
-      </p>
-    )}
-    {isPublic && (
+    <>
+      <div className="section-head" style={{ flexWrap: "wrap" }}>
+        <h1>{form.label}</h1>
+        {isOwner && (
+          <div className="actions" style={{ alignItems: "center", justifyContent: "flex-end" }}>
+            <CopyGuideLink projectId={projectId} />
+            <Dropdown label="More" end ariaLabel="More Form actions" testId="form-menu">
+              <button type="button" role="menuitem" className="menu-item" disabled={action.busy} onClick={rename}>Rename</button>
+              <button type="button" role="menuitem" className="menu-item" disabled={action.busy} onClick={deleteForm} style={{ color: "var(--bad)" }}>Delete Form</button>
+            </Dropdown>
+          </div>
+        )}
+      </div>
       <p className="dim">
-        Sites read visible Submissions, without Private fields, from{" "}
-        <code>GET {location.origin}/api/forms/{environment.key}/{form.name}/submissions</code>. Add <code>?field=value</code> to filter.
+        Sites send to <code>{form.name}</code>. {form.visibility === "public" ? "Public: anyone reads its visible Submissions." : "Private: only Members read its Submissions."}
       </p>
-    )}
-    {action.alert}
-    <Rows
-      columns={[
-        { label: "Field" },
-        { label: "Type", width: 100 },
-        { label: "Required", width: 80 },
-        { label: "Private", width: 72 },
-        { label: "Max length", width: 96, wide: true },
-        ...(isOwner ? [{ label: "", width: 72 }] : [])
-      ]}
-    >
-      {form.fields.map((f) => (
-        <div key={f.name} role="row" className="row" style={f.removed ? { color: "var(--muted)" } : undefined}>
-          <span style={{ fontFamily: "var(--mono)" }}>{f.name}{f.removed && " (removed)"}</span>
-          <span>{typeLabel(f.type)}</span>
-          <span>
-            {isOwner && !f.removed
-              ? (
-                <input
-                  type="checkbox"
-                  aria-label={`${f.name} is required`}
-                  checked={f.required}
-                  disabled={action.busy}
-                  onChange={(e) =>
-                    change((api) => api.forms.updateField({ params: { projectId, formName, fieldName: f.name }, payload: { required: e.target.checked } }))}
-                />
-              )
-              : f.removed ? "–" : f.required ? "Yes" : "No"}
-          </span>
-          <span>
-            {isOwner && !f.removed
-              ? (
-                <input
-                  type="checkbox"
-                  aria-label={`${f.name} is a Private field`}
-                  title="A Private field's values are never shown by the read API"
-                  checked={f.private}
-                  disabled={action.busy}
-                  onChange={(e) =>
-                    change((api) => api.forms.updateField({ params: { projectId, formName, fieldName: f.name }, payload: { private: e.target.checked } }))}
-                />
-              )
-              : f.removed ? "–" : f.private ? "Yes" : "No"}
-          </span>
-          <span {...wide}>{f.maxLength === null ? "–" : formatCount(f.maxLength)}</span>
-          {isOwner && (
-            <span>
-              {!f.removed && <button type="button" className="link" disabled={action.busy} onClick={() => removeField(f.name)}>Remove</button>}
-            </span>
-          )}
-        </div>
-      ))}
-    </Rows>
-    {isOwner && <AddField projectId={projectId} form={form} onAdded={onChanged} />}
-    <h2>Sending</h2>
-    <p className="dim">From a page that loads the Flock script:</p>
-    <Snippet label="flock.submit snippet" text={scriptSnippet(form)} />
-    <p className="dim">Or a plain HTML form, which needs no JavaScript:</p>
-    <Snippet label="HTML form snippet" text={htmlSnippet(form, { origin: window.location.origin, key: environment.key })} />
-    <RedirectSetting key={form.redirectUrl ?? ""} projectId={projectId} form={form} isOwner={isOwner} onChange={onChanged} />
-    <h2>Submissions</h2>
-    <SubmissionRows key={`${environment.id}-${form.name}`} projectId={projectId} form={form} environment={environment} timeZone={timeZone} back={back} isOwner={isOwner} />
-  </>
+      {environment.allowedOrigins.length === 0 && (
+        <p role="status" className="warning">
+          The <code>{environment.name}</code> Environment has no allowed origins, so this Form accepts no Submissions there.{" "}
+          Add your website's origin in <Link to="/projects/$projectId/settings" params={{ projectId }} search={environment.name === "production" ? {} : { env: environment.name }}>Project settings</Link>.
+        </p>
+      )}
+      {action.alert}
+      <nav className="subtabs" aria-label="Form">
+        {tabLink(undefined, "Submissions")}
+        {tabLink("fields", "Fields")}
+        {tabLink("settings", "Settings")}
+      </nav>
+      {tab === "fields"
+        ? <Fields projectId={projectId} form={form} isOwner={isOwner} onChanged={onChanged} />
+        : tab === "settings"
+        ? <Settings projectId={projectId} form={form} environment={environment} isOwner={isOwner} onChanged={onChanged} />
+        : <SubmissionRows key={`${environment.id}-${form.name}`} projectId={projectId} form={form} environment={environment} timeZone={timeZone} back={back} isOwner={isOwner} />}
+    </>
   )
 }
 
-/** A new field on an existing Form. Submissions sent before it simply lack it. */
-const AddField = ({ projectId, form, onAdded }: { projectId: ProjectId; form: Form; onAdded: () => void }) => {
+const expiry = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
+
+/**
+ * Copies the Project's Guide link (ADR 0007), which lists every Form with its fields and
+ * ready-made snippets, for a coding agent to follow. Owners only: viewers can't read the guide.
+ */
+const CopyGuideLink = ({ projectId }: { projectId: ProjectId }) => {
   const action = useAction()
-  const [draft, setDraft] = useState<DraftField>(blankField)
-  const add = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const [copied, setCopied] = useState<{ url: string; expiresAt: string; ok: boolean }>()
+  const run = () =>
     void action.run(async () => {
-      await request((api) => api.forms.addField({ params: { projectId, formName: form.name }, payload: toNewField(draft) }))
-      setDraft(blankField())
-      onAdded()
+      const link = await request((api) => api.guideLinks.getOrCreate({ params: { projectId } }))
+      const ok = await copy(link.url)
+      setCopied({ url: link.url, expiresAt: expiry.format(DateTime.toDate(link.expiresAt)), ok })
+    })
+  return (
+    <>
+      {copied && (
+        <span className="dim" role="status" title={copied.ok ? copied.url : undefined}>
+          {copied.ok ? `Copied, expires ${copied.expiresAt}` : <>Couldn't copy: <code style={{ userSelect: "all" }}>{copied.url}</code></>}
+        </span>
+      )}
+      <button type="button" className="btn" disabled={action.busy} onClick={run} title="The Project guide tells a coding agent how to send to this Form">
+        Copy guide link
+      </button>
+      {action.alert}
+    </>
+  )
+}
+
+/** The Form's current fields, each editable in place by owners, then the removed ones. */
+const Fields = ({ projectId, form, isOwner, onChanged }: { projectId: ProjectId; form: Form; isOwner: boolean; onChanged: () => void }) => {
+  const action = useAction()
+  const [editing, setEditing] = useState<string>()
+  const formName = form.name
+  const current = currentFields(form.fields)
+  const removed = form.fields.filter((f) => f.removed)
+  const removeField = (fieldName: string) => {
+    if (!window.confirm(`Remove the field "${fieldName}"? New Submissions can't have it, but the values already sent stay visible in Submissions.`)) return
+    void action.run(async () => {
+      await request((api) => api.forms.removeField({ params: { projectId, formName, fieldName } }))
+      onChanged()
     })
   }
+  const save = (field: FormField, draft: DraftField) => {
+    const changes = fieldChanges(field, draft)
+    if (Object.keys(changes).length === 0) return setEditing(undefined)
+    const warnings = [
+      changes.name !== undefined && `Its values move to "${changes.name}", and your sites must send "${changes.name}" from now on.`,
+      changes.type !== undefined && `Submissions already kept keep their values as they were sent; only new ones must be ${typeLabel(changes.type).toLowerCase()}.`
+    ].filter((w) => w !== false)
+    if (warnings.length > 0 && !window.confirm(`Change the field "${field.name}"?\n\n${warnings.join("\n\n")}`)) return
+    void action.run(async () => {
+      await request((api) => api.forms.updateField({ params: { projectId, formName, fieldName: field.name }, payload: changes }))
+      setEditing(undefined)
+      onChanged()
+    })
+  }
+  const showPrivate = form.visibility === "public"
   return (
-    <form onSubmit={add} className="form" style={{ maxWidth: "none" }}>
-      <div className="inline-form">
-        <input aria-label="New field name" placeholder="New field" required value={draft.name} pattern={NAME_PATTERN} title={NAME_HINT} onChange={(e) => setDraft({ ...draft, name: e.target.value })} style={{ fontFamily: "var(--mono)" }} />
-        <select aria-label="New field type" value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value as FieldType, maxLength: "" })}>
-          {FIELD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-        </select>
-        <label><input type="checkbox" checked={draft.required} onChange={(e) => setDraft({ ...draft, required: e.target.checked })} /> Required</label>
-        <button type="submit" className="btn" disabled={action.busy}>Add field</button>
-      </div>
-      <p className="dim">A field's type can't change later: remove it and add a new one instead.</p>
+    <>
       {action.alert}
+      <Rows
+        testId="form-fields"
+        columns={[
+          { label: "Field" },
+          { label: "Type", width: 100 },
+          { label: "Required", width: 80 },
+          ...(showPrivate ? [{ label: "Private", width: 72 }] : []),
+          { label: "Max length", width: 96, wide: true },
+          ...(isOwner ? [{ label: "", width: 120 }] : [])
+        ]}
+      >
+        {current.length === 0 && <Notice>No fields. Add one below.</Notice>}
+        {current.map((f) =>
+          editing === f.name
+            ? (
+              <FieldEditor
+                key={f.name}
+                initial={toDraft(f)}
+                showPrivate={showPrivate}
+                busy={action.busy}
+                submitLabel="Save"
+                onSave={(draft) => save(f, draft)}
+                onCancel={() => setEditing(undefined)}
+              />
+            )
+            : (
+              <div key={f.name} role="row" className="row" data-testid="form-field-row">
+                <span style={{ fontFamily: "var(--mono)" }}>{f.name}</span>
+                <span>{typeLabel(f.type)}</span>
+                <span>{f.required ? "Yes" : "No"}</span>
+                {showPrivate && <span title="A Private field's values are never shown by the read API">{f.private ? "Yes" : "No"}</span>}
+                <span {...wide}>{f.maxLength === null ? "–" : formatCount(f.maxLength)}</span>
+                {isOwner && (
+                  <span className="actions" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
+                    <button type="button" className="link" disabled={action.busy} onClick={() => setEditing(f.name)}>Edit</button>
+                    <button type="button" className="link" disabled={action.busy} onClick={() => removeField(f.name)}>Remove</button>
+                  </span>
+                )}
+              </div>
+            )
+        )}
+      </Rows>
+      {isOwner && <AddField projectId={projectId} form={form} showPrivate={showPrivate} onAdded={onChanged} />}
+      {removed.length > 0 && (
+        <>
+          <h2 style={{ marginTop: 32 }}>Removed fields</h2>
+          <p className="dim" style={{ marginBottom: 12 }}>New Submissions can't send these. Values sent before they were removed are kept, and their names can't be used again.</p>
+          <Rows columns={[{ label: "Field" }, { label: "Type", width: 100 }]}>
+            {removed.map((f) => (
+              <div key={f.name} role="row" className="row" style={{ color: "var(--muted)" }}>
+                <span style={{ fontFamily: "var(--mono)" }}>{f.name}</span>
+                <span>{typeLabel(f.type)}</span>
+              </div>
+            ))}
+          </Rows>
+        </>
+      )}
+    </>
+  )
+}
+
+const toDraft = (field: FormField): DraftField => ({
+  key: nextKey++,
+  name: field.name,
+  type: field.type,
+  required: field.required,
+  private: field.private,
+  maxLength: field.maxLength === null ? "" : String(field.maxLength)
+})
+
+/** What changed between a field and its edited draft. An emptied max length takes the type's default. */
+const fieldChanges = (field: FormField, draft: DraftField): FieldChanges => {
+  const name = draft.name.trim()
+  const maxLength = hasMaxLength(draft.type)
+    ? draft.maxLength === "" ? MAX_LENGTH[draft.type].default : Number(draft.maxLength)
+    : null
+  return {
+    ...(name === field.name ? {} : { name }),
+    ...(draft.type === field.type ? {} : { type: draft.type }),
+    ...(draft.required === field.required ? {} : { required: draft.required }),
+    ...(draft.private === field.private ? {} : { private: draft.private }),
+    ...(maxLength === null || maxLength === field.maxLength ? {} : { maxLength })
+  }
+}
+
+/** A field's name, type, required and Private settings and max length, as a row of inputs. */
+const FieldEditor = ({ initial, showPrivate, busy, submitLabel, onSave, onCancel }: {
+  initial: DraftField
+  showPrivate: boolean
+  busy: boolean
+  submitLabel: string
+  onSave: (draft: DraftField) => void
+  onCancel?: () => void
+}) => {
+  const [draft, setDraft] = useState(initial)
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    onSave(draft)
+  }
+  return (
+    <form onSubmit={submit} className="inline-form" data-testid="field-editor" style={{ padding: "10px 0", borderBottom: "1px solid var(--line)" }}>
+      <input
+        aria-label="Field name"
+        placeholder="New field"
+        required
+        value={draft.name}
+        pattern={NAME_PATTERN}
+        title={NAME_HINT}
+        autoFocus={onCancel !== undefined}
+        onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+        style={{ fontFamily: "var(--mono)", width: 200 }}
+      />
+      <select aria-label="Field type" value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value as FieldType, maxLength: "" })}>
+        {FIELD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+      </select>
+      {hasMaxLength(draft.type) && (
+        <input
+          aria-label="Max length"
+          type="number"
+          min={1}
+          max={MAX_LENGTH[draft.type].ceiling}
+          placeholder={`Max ${MAX_LENGTH[draft.type].default}`}
+          value={draft.maxLength}
+          onChange={(e) => setDraft({ ...draft, maxLength: e.target.value })}
+          style={{ width: 110 }}
+        />
+      )}
+      <label><input type="checkbox" checked={draft.required} onChange={(e) => setDraft({ ...draft, required: e.target.checked })} /> Required</label>
+      {showPrivate && (
+        <label title="A Private field's values are never shown by the read API">
+          <input type="checkbox" checked={draft.private} onChange={(e) => setDraft({ ...draft, private: e.target.checked })} /> Private
+        </label>
+      )}
+      <button type="submit" className="btn" disabled={busy}>{submitLabel}</button>
+      {onCancel && <button type="button" className="link" onClick={onCancel}>Cancel</button>}
     </form>
   )
 }
 
-const Snippet = ({ label, text }: { label: string; text: string }) => {
-  const [copied, setCopied] = useState(false)
-  const copy = () =>
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+/** A new field on an existing Form. Submissions sent before it simply lack it. */
+const AddField = ({ projectId, form, showPrivate, onAdded }: { projectId: ProjectId; form: Form; showPrivate: boolean; onAdded: () => void }) => {
+  const action = useAction()
+  // A new key resets the editor after each field is added.
+  const [blank, setBlank] = useState<DraftField>(blankField)
+  const add = (draft: DraftField) =>
+    void action.run(async () => {
+      await request((api) => api.forms.addField({ params: { projectId, formName: form.name }, payload: toNewField(draft) }))
+      setBlank(blankField())
+      onAdded()
     })
   return (
-    <div style={{ position: "relative" }}>
-      <pre className="snippet" aria-label={label}>{text}</pre>
-      <button type="button" className="link" onClick={copy} style={{ position: "absolute", top: 8, right: 8 }}>{copied ? "Copied" : "Copy"}</button>
+    <>
+      <FieldEditor key={blank.key} initial={blank} showPrivate={showPrivate} busy={action.busy} submitLabel="Add field" onSave={add} />
+      {action.alert}
+    </>
+  )
+}
+
+/** Who reads the Form's Submissions, whether they're held for approval, and where plain HTML posts land. */
+const Settings = ({ projectId, form, environment, isOwner, onChanged }: {
+  projectId: ProjectId
+  form: Form
+  environment: Environment
+  isOwner: boolean
+  onChanged: () => void
+}) => {
+  const action = useAction()
+  const formName = form.name
+  const isPublic = form.visibility === "public"
+  const update = (payload: FormChanges) =>
+    void action.run(async () => {
+      await request((api) => api.forms.update({ params: { projectId, formName }, payload }))
+      onChanged()
+    })
+  return (
+    <div className="form" style={{ maxWidth: 560 }}>
+      <label className="field">
+        Visibility
+        <select value={form.visibility} disabled={!isOwner || action.busy} onChange={(e) => update({ visibility: e.target.value as Form["visibility"] })}>
+          <option value="private">Private: only Members read Submissions</option>
+          <option value="public">Public: anyone reads them through the read API</option>
+        </select>
+      </label>
+      {isPublic && (
+        <>
+          <label className="field">
+            Moderation
+            <select value={form.moderation} disabled={!isOwner || action.busy} onChange={(e) => update({ moderation: e.target.value as Form["moderation"] })}>
+              <option value="hold">Hold new Submissions until approved</option>
+              <option value="show">Show new Submissions immediately</option>
+            </select>
+          </label>
+          <p className="dim">
+            Sites read visible Submissions, without Private fields, from{" "}
+            <code style={{ overflowWrap: "anywhere" }}>GET {location.origin}/api/forms/{environment.key}/{form.name}/submissions</code>. Add <code>?field=value</code> to filter.
+          </p>
+        </>
+      )}
+      {action.alert}
+      <RedirectSetting key={form.redirectUrl ?? ""} projectId={projectId} form={form} isOwner={isOwner} onChange={onChanged} />
     </div>
   )
 }
@@ -415,10 +554,10 @@ const RedirectSetting = ({ projectId, form, isOwner, onChange }: { projectId: Pr
     </p>
   )
   if (!isOwner) {
-    return <>{hint}<p>Redirects to: {form.redirectUrl ?? "the page the form is on"}</p></>
+    return <><p>Redirects to: {form.redirectUrl ?? "the page the form is on"}</p>{hint}</>
   }
   return (
-    <form onSubmit={save} className="form">
+    <form onSubmit={save} className="form" style={{ maxWidth: "none" }}>
       <label className="field">
         Redirect URL (empty: back to the page the form is on)
         <input name="redirectUrl" type="url" defaultValue={form.redirectUrl ?? ""} placeholder="https://example.com/thanks" />
@@ -468,6 +607,12 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner 
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const action = useAction()
   const canModerate = moderated && isOwner
+  // Owners delete Submissions of any Form; the other actions only matter on public ones.
+  const canDelete = isOwner
+  const bulkActions: ReadonlyArray<ModerationAction> = canModerate ? ["approve", "hide", "unhide", "delete"] : ["delete"]
+  const hasRemoved = form.fields.some((f) => f.removed)
+  const [showRemoved, setShowRemoved] = useState(false)
+  const shownFields = form.fields.filter((f) => showRemoved || !f.removed)
   const moderate = (what: ModerationAction, ids: ReadonlyArray<string>) => {
     if (ids.length === 0) return
     if (what === "delete" && !window.confirm(`Delete ${ids.length === 1 ? "this Submission" : `${formatCount(ids.length)} Submissions`} for good? This can't be undone.`)) return
@@ -526,34 +671,33 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner 
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
         />
-        <a href={exportUrl} download data-testid="export-submissions">Export CSV</a>
-      </div>
-      {moderated && (
-        <div className="inline-form">
-          <label>
-            Show{" "}
-            <select aria-label="Submission status" value={status ?? ""} onChange={(e) => filterBy(e.target.value === "" ? undefined : e.target.value as SubmissionStatus)}>
-              <option value="">All</option>
-              <option value="held">Awaiting approval</option>
-              <option value="visible">Visible</option>
-              <option value="hidden">Hidden</option>
-            </select>
+        {moderated && (
+          <select aria-label="Submission status" value={status ?? ""} onChange={(e) => filterBy(e.target.value === "" ? undefined : e.target.value as SubmissionStatus)}>
+            <option value="">All statuses</option>
+            <option value="held">Awaiting approval</option>
+            <option value="visible">Visible</option>
+            <option value="hidden">Hidden</option>
+          </select>
+        )}
+        {hasRemoved && (
+          <label className="dim">
+            <input type="checkbox" checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} /> Show removed fields
           </label>
-          {canModerate && chosen.length > 0 && (
-            <span className="actions" data-testid="bulk-moderation">
-              <span>{formatCount(chosen.length)} selected:</span>
-              {(["approve", "hide", "unhide", "delete"] as const).map((what) => (
-                <button key={what} type="button" className="link" disabled={action.busy} onClick={() => moderate(what, chosen)}>{ACTION_LABEL[what]}</button>
-              ))}
-            </span>
-          )}
+        )}
+        <a href={exportUrl} download data-testid="export-submissions" className="link" style={{ marginLeft: "auto" }}>Export CSV</a>
+      </div>
+      {canDelete && chosen.length > 0 && (
+        <div className="actions" data-testid="bulk-moderation" style={{ marginTop: 8 }}>
+          <span>{formatCount(chosen.length)} selected:</span>
+          {bulkActions.map((what) => (
+            <button key={what} type="button" className="link" disabled={action.busy} onClick={() => moderate(what, chosen)}>{ACTION_LABEL[what]}</button>
+          ))}
         </div>
       )}
       {action.alert}
       <Rows
         testId="submissions"
         columns={[
-          ...(canModerate ? [{ label: "", width: 28 }] : []),
           { label: "Values" },
           ...(moderated ? [{ label: "Status", width: 132 }] : []),
           { label: "Received", width: 132 },
@@ -566,19 +710,27 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner 
           <Notice>{search !== "" ? `No Submissions in ${environment.name} match “${search}”.` : shownStatus === undefined ? `No Submissions in ${environment.name} yet.` : `No ${STATUS_LABEL[shownStatus].toLowerCase()} Submissions in ${environment.name}.`}</Notice>
         ) : submissions.map((s) => (
           <div key={s.id} role="row" className="row" style={{ alignItems: "start" }}>
-            {canModerate && (
-              <span>
-                <input type="checkbox" aria-label="Select Submission" checked={selected.has(s.id)} onChange={(e) => toggle(s.id, e.target.checked)} />
-              </span>
-            )}
-            <dl className="submission-values">
-              {form.fields.filter((f) => f.name in s.values).map((f) => (
-                <div key={f.name}>
-                  <dt title={f.removed ? "This field was removed" : undefined}>{f.name}{f.removed && " (removed)"}</dt>
-                  <dd>{showValue(s.values[f.name])}</dd>
-                </div>
-              ))}
-            </dl>
+            <div style={{ display: "flex", gap: 12, alignItems: "start" }}>
+              {canDelete && (
+                <input type="checkbox" aria-label="Select Submission" checked={selected.has(s.id)} onChange={(e) => toggle(s.id, e.target.checked)} style={{ marginTop: 2 }} />
+              )}
+              <dl className="submission-values">
+                {shownFields.filter((f) => f.name in s.values).map((f) => {
+                  const fits = fitsType(f.type, s.values[f.name])
+                  return (
+                    <div key={f.name}>
+                      <dt title={f.removed ? "This field was removed" : undefined}>{f.name}{f.removed && " (removed)"}</dt>
+                      <dd
+                        className={fits ? undefined : "dim"}
+                        title={fits ? undefined : `Sent before this field became ${typeLabel(f.type).toLowerCase()}, and kept as it was sent`}
+                      >
+                        {showValue(s.values[f.name])}
+                      </dd>
+                    </div>
+                  )
+                })}
+              </dl>
+            </div>
             {moderated && (
               <span style={{ display: "grid", justifyItems: "start" }}>
                 <span className={s.status === "held" ? "pending-count" : undefined} data-testid="submission-status">{STATUS_LABEL[s.status]}</span>
@@ -593,18 +745,25 @@ const SubmissionRows = ({ projectId, form, environment, timeZone, back, isOwner 
                 )}
               </span>
             )}
-            <span>{formatStart(s.receivedAt, timeZone, now)}</span>
+            <span style={{ display: "grid", justifyItems: "end" }}>
+              {formatStart(s.receivedAt, timeZone, now)}
+              {canDelete && !moderated && (
+                <button type="button" className="link" disabled={action.busy} onClick={() => moderate("delete", [s.id])}>Delete</button>
+              )}
+            </span>
             <span {...wide} title={s.pageUrl ?? undefined} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{s.pageUrl ?? "–"}</span>
             <span {...wide}>{s.country === null ? "Unknown" : countryName(s.country)}</span>
-            <span {...wide} style={{ display: "grid" }}>
-              {s.visitorId === null ? "–" : (
-                <Link to="/projects/$projectId/visitors/$visitorId" params={{ projectId, visitorId: s.visitorId }} search={back} title={s.visitorId} data-testid="submission-visitor" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {s.visitorId}
-                </Link>
-              )}
-              {s.sessionId !== null && (
-                <Link to="/projects/$projectId/sessions/$sessionId" params={{ projectId, sessionId: s.sessionId }} search={back} data-testid="submission-session">Session</Link>
-              )}
+            <span {...wide}>
+              <span style={{ display: "grid" }}>
+                {s.visitorId === null ? "–" : (
+                  <Link to="/projects/$projectId/visitors/$visitorId" params={{ projectId, visitorId: s.visitorId }} search={back} title={s.visitorId} data-testid="submission-visitor" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {s.visitorId}
+                  </Link>
+                )}
+                {s.sessionId !== null && (
+                  <Link to="/projects/$projectId/sessions/$sessionId" params={{ projectId, sessionId: s.sessionId }} search={back} data-testid="submission-session">Session</Link>
+                )}
+              </span>
             </span>
           </div>
         ))}

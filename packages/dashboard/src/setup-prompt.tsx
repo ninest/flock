@@ -21,7 +21,7 @@ export const setupPrompt = (link: GuideLink) =>
  * Copies `text`. The Clipboard API exists only on secure origins (https or localhost), so a
  * dashboard on plain http falls back to the old copy command. Resolves to whether it worked.
  */
-const copy = async (text: string) => {
+export const copy = async (text: string) => {
   try {
     await navigator.clipboard.writeText(text)
     return true
